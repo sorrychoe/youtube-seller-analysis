@@ -1,0 +1,12 @@
+# 비밀값 — 절대 커밋 금지
+.env
+.streamlit/secrets.toml
+
+# 실행 중 생기는 것
+cache/
+data/
+result_*.xlsx
+__pycache__/
+
+# CLAUDE.md
+CLAUDE.md
