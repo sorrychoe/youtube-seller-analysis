@@ -27,6 +27,7 @@ if "ws" not in st.session_state:
 
 pg = st.navigation([st.Page("pages/search.py", title="셀러 찾기", icon="🔎", default=True),
                     st.Page("pages/shortlist.py", title="후보함", icon="🧺"),
+                    st.Page("pages/outreach.py", title="제안 메일", icon="✉️"),
                     st.Page("pages/pipeline.py", title="진행 관리", icon="📋")])
 
 with st.sidebar:

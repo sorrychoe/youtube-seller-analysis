@@ -125,6 +125,37 @@ def test_calibrate():
     assert S.won_per_view(recs) == 5.0 and S.won_per_view([{"contract": None, "median_views": 1}]) is None
 
 
+def test_mail():
+    import mail
+    rec = {"title": "수부해TV", "keyword": "독도새우", "fmt": "쇼츠", "hit_title": "독도새우 먹방",
+           "median_views": 30000, "price_low": 150000, "price_high": 300000}
+    subject, body = mail.render(mail.fields(rec, {"회사명": "독도수산", "담당자": ""}))
+    assert subject == "(광고) [독도새우] 수부해TV님께 광고·판매 협업을 제안드립니다"
+    assert "독도수산" in body and "[담당자]" in body and "15만원 ~ 30만원" in body and "독도새우 먹방" in body
+    assert mail.valid("a.b@gmail.com") and not mail.valid("a@b.com\nBcc: x@y.com") and not mail.valid(None)
+
+    sent = []
+
+    class FakeSMTP:                       # 진짜 메일은 보내지 않는다
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def login(self, u, p): assert u == "me@gmail.com" and p == "pw"
+        def send_message(self, m):
+            if m["To"] == "bad@x.com":
+                raise mail.smtplib.SMTPRecipientsRefused({})
+            sent.append((m["To"], m["Subject"]))
+
+    import os
+    os.environ.update(SMTP_USER="me@gmail.com", SMTP_PASSWORD="pw")
+    real, mail.smtplib.SMTP_SSL, mail.SEND_GAP_SEC = mail.smtplib.SMTP_SSL, FakeSMTP, 0
+    try:
+        errs = mail.send_all([("a@x.com", "s1", "b"), ("bad@x.com", "s2", "b"), ("c@x.com", "s3", "b")])
+    finally:
+        mail.smtplib.SMTP_SSL = real
+    assert sent == [("a@x.com", "s1"), ("c@x.com", "s3")] and errs[0] is None and errs[1] and errs[2] is None
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

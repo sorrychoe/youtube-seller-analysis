@@ -33,15 +33,21 @@ class FatalApiError(Exception):
     """키 오류·할당량 초과 등 전체를 멈춰야 하는 오류."""
 
 
-def load_key():
-    """환경 변수(배포: Streamlit Cloud Secrets) → 로컬 .env 순서로 찾는다."""
-    if key := os.environ.get("YOUTUBE_API_KEY", "").strip():
-        return key
+def secret(name):
+    """환경 변수(배포: Streamlit Cloud Secrets) → 로컬 .env 순서로 찾는다. 없으면 빈 문자열."""
+    if v := os.environ.get(name, "").strip():
+        return v
     env = ROOT / ".env"
     for line in env.read_text().splitlines() if env.exists() else []:
         k, _, v = line.partition("=")
-        if k.strip() == "YOUTUBE_API_KEY":
+        if k.strip() == name:
             return v.strip().strip("'\"")
+    return ""
+
+
+def load_key():
+    if key := secret("YOUTUBE_API_KEY"):
+        return key
     raise FatalApiError("YOUTUBE_API_KEY가 없습니다. 로컬은 .env, 배포는 Streamlit Cloud의 Secrets에 넣으세요.")
 
 

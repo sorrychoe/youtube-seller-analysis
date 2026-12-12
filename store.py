@@ -19,9 +19,11 @@ RAW_KEYS = ("subs", "median_views", "emails")
 CAND_COLS = [("채널 ID", "id"), ("채널", "title"), ("키워드", "keyword"), ("형식", "fmt"), ("담은 날", "added"),
              ("등급", "grade"), ("총점", "total"), ("반응", "react"), ("적합도", "fit"), ("구매신호", "buy"),
              ("구독자", "subs"), ("평균 조회수", "median_views"), ("예상 단가 하한", "price_low"),
-             ("예상 단가 상한", "price_high"), ("이메일", "emails")]
-PROG_COLS = [("채널 ID", "id"), ("채널", "title"), ("상태", "status"), ("상태 바꾼 날", "status_date"),
-             ("계약 단가", "contract"), ("결과 조회수", "views"), ("클릭 수", "clicks"), ("판매량", "sales")]
+             ("예상 단가 상한", "price_high"), ("이메일", "emails"),
+             ("관련 영상", "hit_title")]
+# 보낼 주소(email)는 사용자가 확인·입력하는 연락처라 30일 규칙에서 비우지 않는다
+PROG_COLS = [("채널 ID", "id"), ("채널", "title"), ("보낼 이메일", "email"), ("상태", "status"),
+             ("상태 바꾼 날", "status_date"), ("계약 단가", "contract"), ("결과 조회수", "views"), ("클릭 수", "clicks"), ("판매량", "sales")]
 
 
 def snapshot(r, keyword, fmt, today):
@@ -31,7 +33,8 @@ def snapshot(r, keyword, fmt, today):
             "grade": r["grade"], "total": round(r["total"], 1), "react": round(r["react"], 1),
             "fit": round(r["fit"], 1), "buy": round(r["buy"], 1), "subs": s["subs"],
             "median_views": r["median_views"], "price_low": r["price"][0], "price_high": r["price"][1],
-            "emails": ", ".join(r["emails"]), "status": STATUSES[0], "status_date": today.isoformat(),
+            "emails": ", ".join(r["emails"]), "email": r["emails"][0] if r["emails"] else None,
+            "hit_title": max(s["hits"], key=lambda v: v["views"])["title"] if s["hits"] else None, "status": STATUSES[0], "status_date": today.isoformat(),
             "contract": None, "views": None, "clicks": None, "sales": None}
 
 
@@ -93,4 +96,6 @@ def load(path=PATH):
         if r["id"] in ws:
             ws[r["id"]].update(r)
     wb.close()
+    for rec in ws.values():   # 예전 작업 파일: 보낼 주소가 비어 있으면 찾은 이메일 첫 번째로
+        rec["email"] = rec["email"] or (rec["emails"] or "").split(", ")[0] or None
     return purge(ws, date.today())

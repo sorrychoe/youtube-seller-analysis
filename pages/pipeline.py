@@ -20,11 +20,13 @@ st.caption("표에서 바로 고치면 자동 저장됩니다. 상태를 바꾸�
 
 ids = list(ws)
 NUM = [("계약 단가", "contract"), ("결과 조회수", "views"), ("클릭 수", "clicks"), ("판매량", "sales")]
-df = pd.DataFrame([{"채널": ws[i]["title"], "상태": ws[i]["status"], "상태 바꾼 날": ws[i]["status_date"],
+df = pd.DataFrame([{"채널": ws[i]["title"], "보낼 이메일": ws[i]["email"], "상태": ws[i]["status"], "상태 바꾼 날": ws[i]["status_date"],
                     **{c: ws[i][k] for c, k in NUM}} for i in ids]).astype({c: "Int64" for c, _ in NUM})
 num = st.column_config.NumberColumn
 edited = st.data_editor(df, key="pipeline", hide_index=True, width="stretch", num_rows="fixed",
                         disabled=["채널", "상태 바꾼 날"], column_config={
+    "보낼 이메일": st.column_config.TextColumn(
+        help="채널 설명에서 찾은 주소가 미리 들어 있습니다. 없으면 채널 정보 페이지에서 확인해 넣으세요."),
     "상태": st.column_config.SelectboxColumn(options=store.STATUSES, required=True),
     "계약 단가": num(min_value=0, step=10_000, format="localized", help="실제 계약한 금액(원)"),
     "결과 조회수": num(min_value=0, step=1, format="localized"),
@@ -35,6 +37,10 @@ edited = st.data_editor(df, key="pipeline", hide_index=True, width="stretch", nu
 changed = False
 for i, row in zip(ids, edited.to_dict("records")):
     rec = ws[i]
+    email = (row["보낼 이메일"] or "").strip() or None
+    if email != rec["email"]:
+        rec["email"] = email
+        changed = True
     if row["상태"] != rec["status"]:
         rec["status"], rec["status_date"] = row["상태"], date.today().isoformat()
         changed = True

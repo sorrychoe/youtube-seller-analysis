@@ -6,6 +6,7 @@ import streamlit as st
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
+import mail
 import scoring as S
 import store
 import youtube as Y
@@ -13,7 +14,6 @@ from scoring import GRADE_LABEL, won
 
 PERIODS = {"1개월": 30, "3개월": 90, "6개월": 180, "1년": 365}
 GRADE_FILL = {"S": "FFD966", "A": "A9D08E", "B": "9BC2E6", "C": "D9D9D9"}
-TEMPLATE = Y.ROOT / "templates" / "proposal.txt"
 
 st.title("셀러 찾기")
 ws = st.session_state.ws
@@ -169,16 +169,6 @@ if view:
 
 
 # ── ③-1 셀러 상세 ────────────────────────────────────────
-def proposal(r, kw, fmt):
-    best = max(r["seller"]["hits"], key=lambda v: v["views"], default=None)
-    return TEMPLATE.read_text().format_map({
-        "채널명": r["seller"]["title"], "상품": kw, "형식": fmt,
-        "관련영상": best["title"] if best else kw,
-        "평균조회수": f"{r['median_views']:,.0f}",
-        "단가하한": won(r["price"][0]), "단가상한": won(r["price"][1]),
-    })
-
-
 def video_link(v):
     if 0 < v["seconds"] <= Y.SHORTS_MAX_SEC:
         return f"https://www.youtube.com/shorts/{v['id']}"
@@ -264,8 +254,11 @@ if r:
         st.caption(f"확인한 댓글 {r['comments_checked']}개 중 구매 의향 댓글이 없습니다.")
 
     with st.expander("제안 메일 초안"):
-        st.caption("[대괄호] 부분은 직접 채워 주세요. 틀은 templates/proposal.txt에서 고칠 수 있습니다. 오른쪽 위 아이콘으로 복사합니다.")
-        st.code(proposal(r, kw, res["fmt"]), language=None, wrap_lines=True)
+        st.caption("[대괄호] 부분은 '제안 메일' 화면의 보내는 사람 정보로 채워집니다. 틀은 templates/proposal.txt에서 "
+                   "고칠 수 있습니다. 오른쪽 위 아이콘으로 복사합니다.")
+        subject, body = mail.render(mail.fields(store.snapshot(r, kw, res["fmt"], date.today()),
+                                                st.session_state.get("sender", {})))
+        st.code(f"제목: {subject}\n\n{body}", language=None, wrap_lines=True)
     if sl["id"] in ws:
         st.success("후보함에 담겨 있습니다. 왼쪽 '후보함'에서 예산을, '진행 관리'에서 섭외 상태를 관리합니다.")
     elif st.button("후보 담기", type="primary"):
