@@ -8,17 +8,22 @@ import mail
 import store
 
 st.title("제안 메일")
+# 나에게 테스트 발송에서 후보가 없을 때 쓰는 예시 셀러
+TEST_REC = {"title": "테스트 채널", "keyword": "", "fmt": "쇼츠", "hit_title": None, "median_views": None,
+            "price_low": 0, "price_high": 0}
 ws = st.session_state.ws
+if test_report := st.session_state.pop("test_report", None):
+    to, err = test_report
+    if err:
+        st.error(f"테스트 메일을 보내지 못했습니다: {err}")
+    else:
+        st.success(f"테스트 메일을 {to}(으)로 보냈습니다. 받은메일함(없으면 스팸함)을 확인하세요. 후보 상태는 그대로입니다.")
 if report := st.session_state.pop("sent_report", None):
     sent = [t for t, e in report if e is None]
     st.success(f"{len(sent)}명에게 보냈습니다. 상태를 '제안 발송'으로 바꿨습니다.")
     for t, e in report:
         if e:
             st.error(f"{t}: 보내지 못함 ({e})")
-
-if not mail.configured():
-    st.warning("보내는 Gmail 계정이 설정되지 않았습니다. Secrets(로컬은 .env)에 `SMTP_USER`(Gmail 주소)와 "
-               "`SMTP_PASSWORD`(Gmail 앱 비밀번호)를 넣으세요. 설정 전에도 미리보기는 볼 수 있습니다.")
 
 # 보내는 사람 정보: 메일 틀의 {회사명}·{담당자}·{연락처}·{일정}을 채운다 (앱을 다시 열면 다시 입력)
 sender = st.session_state.setdefault("sender", {})
@@ -33,6 +38,23 @@ with st.form("sender_form"):
         sender.update({k: v.strip() for k, v in vals.items()})
         st.rerun()
 
+# 메일 틀: 모든 후보에게 같이 쓰는 틀. 저장하면 data/proposal.txt에 남는다(배포 앱은 재시작하면 기본 틀로 돌아감)
+FIELDS = ["채널명", "상품", "형식", "관련영상", "평균조회수", "단가하한", "단가상한", *mail.SENDER_FIELDS]
+with st.expander("메일 틀 고치기"):
+    with st.form("tpl_form"):
+        tpl = st.text_area("메일 틀 (첫 줄은 '제목: …')", value=mail.template(), height=420)
+        st.caption("자동으로 채워지는 칸: " + " ".join(f"{{{k}}}" for k in FIELDS)
+                   + " — 그 밖의 {칸}이나 빈 칸은 [칸]으로 남습니다.")
+        t1, t2 = st.columns([1, 4])
+        if t1.form_submit_button("틀 저장", type="primary"):
+            mail.save_template(tpl.replace("\r\n", "\n"))
+            st.rerun()
+        if t2.form_submit_button("기본 틀로 되돌리기"):
+            mail.save_template(None)
+            st.rerun()
+    if not mail.template().lstrip().startswith("제목:"):
+        st.warning("틀 첫 줄이 '제목:'으로 시작하지 않아 첫 줄 전체가 제목이 됩니다.")
+
 # 보낼 수 있는 후보: 아직 연락 안 한(미연락) 후보 중 주소가 맞는 사람. 보낸 뒤엔 '제안 발송'으로 바뀌어 다시 안 보낸다.
 todo = [x for x in ws.values() if x["status"] == "미연락"]
 ok = [x for x in todo if mail.valid(x["email"])]
@@ -41,35 +63,91 @@ st.markdown(f"**보낼 후보** — 미연락 {len(todo)}명 중 이메일 있�
 if no_addr:
     st.caption("이메일이 없거나 형식이 틀려 제외: " + ", ".join(no_addr) + " → '진행 관리'에서 '보낼 이메일'을 넣으세요.")
 if not ok:
-    st.info("보낼 후보가 없습니다. '셀러 찾기'에서 후보를 담고, '진행 관리'에서 이메일을 확인하세요.")
-    st.stop()
+    st.info("보낼 후보가 없습니다. '셀러 찾기'에서 후보를 담고, '진행 관리'에서 이메일을 확인하세요. "
+            "아래 `나에게 테스트 발송`으로 메일 설정은 미리 확인할 수 있습니다.")
 
 names = {x["id"]: f"{x['title']} <{x['email']}>" for x in ok}
-picked = st.multiselect("보낼 후보 (기본: 전부)", list(names), default=list(names)[:mail.MAX_PER_SEND],
+picked = [] if not ok else st.multiselect("보낼 후보 (기본: 전부)", list(names), default=list(names)[:mail.MAX_PER_SEND],
                         format_func=names.get, max_selections=mail.MAX_PER_SEND)
 missing = [k for k in mail.SENDER_FIELDS if not sender.get(k)]
 if missing:
     st.warning(f"보내는 사람 정보({', '.join(missing)})가 비어 있어 메일에 [{missing[0]}]처럼 남습니다. 위에서 채워 주세요.")
 
-msgs = [(ws[i]["email"], *mail.render(mail.fields(ws[i], sender))) for i in picked]
-for i, (to, subject, body) in zip(picked, msgs):
-    with st.expander(f"미리보기 — {ws[i]['title']} <{to}>"):
-        st.markdown(f"**제목:** {subject}")
-        st.text(body)
+if no_kw := [ws[i]["title"] for i in picked if not ws[i]["keyword"]]:
+    st.warning("상품 키워드 없이 담은 셀러(올린 파일로 분석)는 메일의 상품 자리가 '상품명'으로 나갑니다: "
+               + ", ".join(no_kw[:10]) + ". 키워드로 검색해 다시 담거나 아래 미리보기에서 고쳐 주세요.")
 
-st.caption("받는 사람끼리 주소가 보이지 않도록 한 명씩 따로 보냅니다. 보낸 메일은 Gmail '보낸편지함'에 남습니다.")
-agree = st.checkbox(f"미리보기를 확인했고, {len(picked)}명에게 보내겠습니다.", disabled=not picked)
-if st.button(f"{len(picked)}명에게 발송", type="primary", disabled=not (agree and picked and mail.configured())):
+# 첨부: 모든 메일에 같이 붙는다. 이번 화면에서만 쓰고 저장하지 않는다(앱을 다시 열면 다시 올림)
+a1, a2 = st.columns(2)
+photos = a1.file_uploader("사진 첨부 (여러 장)", type=["jpg", "jpeg", "png", "gif", "webp"], accept_multiple_files=True)
+card = a2.file_uploader("명함 첨부", type=["jpg", "jpeg", "png", "pdf"])
+files = [mail.attachment(f.name, f.getvalue()) for f in [*photos, card] if f]
+too_big = sum(len(d) for _, d, _ in files) > mail.MAX_ATTACH_MB * 1024 * 1024
+if too_big:
+    st.error(f"첨부 파일 합계가 {mail.MAX_ATTACH_MB}MB를 넘습니다. 사진을 줄이거나 크기를 낮춰 주세요.")
+
+# 미리보기 = 셀러별 초안. 여기서 고친 내용이 그대로 나간다(틀·보내는 사람 정보를 바꾸면 다시 채워짐)
+msgs = []
+for i in picked:
+    subject, body = mail.render(mail.fields(ws[i], sender))
+    sig = hash((subject, body))                 # 틀이 바뀌면 고친 내용 대신 새로 채운 초안을 보여준다
+    with st.expander(f"미리보기·고치기 — {ws[i]['title']} <{ws[i]['email']}>"):
+        subject = st.text_input("제목", value=subject, key=f"subj_{i}_{sig}")
+        body = st.text_area("본문", value=body, height=360, key=f"body_{i}_{sig}")
+        if files:
+            st.caption("첨부: " + ", ".join(n for n, _, _ in files))
+    msgs.append((ws[i]["email"], subject, body))
+
+# 메일 서비스·SMTP·계정: 발송할 때마다 화면에서 입력. 세션·파일·.env·Secrets 어디에도 저장하지 않는다
+provider = st.radio("메일 서비스", list(mail.PROVIDERS), horizontal=True)
+host, port, pw_help = mail.PROVIDERS[provider]
+with st.form("send_form", clear_on_submit=True):
+    st.markdown(f"**{provider} 메일로 보내기**")
+    if host is None:
+        h1, h2 = st.columns([3, 1])
+        host = h1.text_input("SMTP 서버", placeholder="예) smtp.회사메일.com").strip()
+        port = int(h2.number_input("포트", min_value=1, max_value=65535, value=465, help="465 = SSL, 587 = STARTTLS"))
+    else:
+        st.caption(f"SMTP 서버: {host}:{port}")
+    f1, f2 = st.columns(2)
+    user = f1.text_input("보내는 메일 주소", placeholder="name@회사도메인")
+    password = f2.text_input("비밀번호", type="password", key="send_pw", help=pw_help + ". 저장하지 않습니다.")
+    agree = st.checkbox(f"미리보기를 확인했고, {len(picked)}명에게 보내겠습니다.")
+    st.caption("받는 사람끼리 주소가 보이지 않도록 한 명씩 따로 보냅니다. 보낸 메일은 그 계정의 보낸메일함에 남습니다. "
+               "SMTP·메일 주소·비밀번호는 이번 발송에만 쓰고 저장하지 않습니다.")
+    b1, b2 = st.columns([1, 3])
+    send = b1.form_submit_button(f"{len(picked)}명에게 발송", type="primary", disabled=not picked or too_big)
+    test = b2.form_submit_button("나에게 테스트 발송", disabled=too_big,
+                                 help="보내는 메일 주소로 제안 메일 1통을 보내 설정·내용을 확인합니다. 후보 상태는 바뀌지 않습니다.")
+if send or test:
+    del st.session_state["send_pw"]   # 비밀번호는 지역 변수로만 쓰고, 입력칸 값은 세션에서 바로 지운다
+    user = user.strip()
+    if send and not agree:
+        st.warning("미리보기 확인에 체크해 주세요.")
+        st.stop()
+    if not mail.valid(user) or not password or not host:
+        st.warning("SMTP 서버, 보내는 메일 주소, 비밀번호를 넣어 주세요.")
+        st.stop()
+    # ponytail: 비밀번호는 이 실행 동안만 메모리에 있다. 서버 메모리까지 지우는 건 파이썬에서 보장할 수 없다
+    if test:   # 나에게 테스트: 첫 번째 후보의 메일(후보가 없으면 예시)을 보내는 주소로 1통
+        _, subject, body = msgs[0] if msgs else ("", *mail.render(mail.fields(TEST_REC, sender)))
+        msgs = [(user, f"[테스트] {subject}", body)]
     bar = st.progress(0.0, text="보내는 중…")
     try:
-        errors = mail.send_all(msgs, from_name=sender.get("담당자", ""),
+        errors = mail.send_all(msgs, user, password, host, port, from_name=sender.get("담당자", ""), attachments=files,
                                progress=lambda i, n: bar.progress(i / n, text=f"보내는 중… {i}/{n}"))
     except smtplib.SMTPAuthenticationError:
-        st.error("Gmail 로그인에 실패했습니다. SMTP_USER와 앱 비밀번호(일반 비밀번호 아님)를 확인하세요. 아무것도 보내지 않았습니다.")
+        st.error(f"{provider} 로그인에 실패했습니다. 메일 주소와 비밀번호({pw_help})를 확인하세요. "
+                 "외부 메일 프로그램 사용이 꺼져 있으면 관리자에게 요청하세요. 아무것도 보내지 않았습니다.")
         st.stop()
     except (smtplib.SMTPException, OSError) as e:
         st.error(f"메일 서버에 연결하지 못했습니다({type(e).__name__}). 아무것도 보내지 않았습니다.")
         st.stop()
+    finally:
+        password = None
+    if test:
+        st.session_state.test_report = (user, errors[0])
+        st.rerun()
     today = date.today().isoformat()
     for i, err in zip(picked, errors):
         if err is None:

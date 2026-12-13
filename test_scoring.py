@@ -38,6 +38,39 @@ def test_ad_markers():
     assert detect.ad_markers(vid(1, 1, title="오늘 저녁")) == []
 
 
+def test_news_filter():
+    ch = lambda t, d="": {"title": t, "description": d}
+    assert detect.is_news(ch("YTN 뉴스"), []) and detect.is_news(ch("SBS 생활경제"), [])
+    assert detect.is_news(ch("매일 일보"), []) and not detect.is_news(ch("수부해TV"), [])
+    assert not detect.is_news(ch("만세대세 방송", "가수응원 실시간 방송 전문채널"), [])   # 개인 라이브 채널
+    assert detect.is_news(ch("HEB방송", "한반도방송(주) 복음방송"), [])
+    assert detect.is_news(ch("장윤선의 취재편의점", "장윤선 기자가 취재편의점을 개점"), [])
+    news_v = [{"category": "25"}] * 6 + [{"category": "22"}] * 4
+    assert detect.is_news(ch("오늘의 이슈"), news_v)                  # 절반 이상 뉴스/정치
+    assert not detect.is_news(ch("먹방왕"), news_v[3:])               # 3/7 < 절반
+    assert not detect.is_news(ch("먹방왕"), [{"title": "예전 캐시"}])  # 카테고리 없음 → 이름·설명만
+
+
+def test_live_commerce():
+    sell = vid(1, 1, title="🔴 김장김치 특가", desc="10키로 : 130,000원 택배비 무료")
+    news = vid(1, 1, title="[다시보기] 김진의 더라방 / 청문회", desc="정치 이슈 총정리")      # '라방' 오탐 없음
+    show = vid(1, 1, title="가수 축하공연 현장중계", desc="후원 농협 356-1236")
+    assert detect.is_commerce_video(sell) and not detect.is_commerce_video(news) and not detect.is_commerce_video(show)
+    assert detect.is_commerce_video(vid(1, 1, desc="정상가 60,000원 👉 공구가 49,900원"))
+    assert not detect.is_commerce_video(vid(1, 1, title="새벽예불 온라인 기도", desc="기도비 10만원, 30만원 입금"))  # 기도비
+    assert detect.is_live_commerce([sell] * 4 + [show] * 8)          # 4/12 ≥ 30%
+    assert not detect.is_live_commerce([sell] * 3 + [show] * 9)      # 3/12 < 30%
+    assert not detect.is_live_commerce([sell])                        # 판매 방송 1개뿐
+    assert not detect.is_live_commerce([news] * 12)
+
+
+def test_parse_channel_refs():
+    cid = "UC" + "a" * 22
+    cells = [f"https://www.youtube.com/channel/{cid}", "https://www.youtube.com/@%EC%A4%80%EB%A7%9B", "@subuhae",
+             "문의 biz@gmail.com", "https://youtube.com/user/oldname", cid, None, "채널명", 123]
+    assert Y.parse_channel_refs(cells) == [("id", cid), ("handle", "@준맛"), ("handle", "@subuhae"), ("user", "oldname")]
+
+
 def test_comment_and_contact_detection():
     assert detect.is_buy_intent("이거 어디서 사요?") and detect.is_buy_intent("링크 주세요")
     assert not detect.is_buy_intent("너무 맛있겠다")
@@ -104,6 +137,31 @@ def test_store_roundtrip_and_30day_rule():
     path.write_bytes(store.to_bytes(ws, today))
     back = store.load(path)
     assert back["c1"]["status"] == "확정" and back["c1"]["sales"] == 12 and back["c1"]["median_views"] == 1000
+    # 업로드: 엑셀에서 고친 파일(날짜가 날짜 형식, 숫자가 문자열, 이상한 상태) + 엑셀 아닌 파일
+    from datetime import datetime as dt
+    from io import BytesIO
+    from openpyxl import load_workbook
+    wb = load_workbook(path)
+    sh = wb["후보함"]
+    head = [c.value for c in sh[1]]
+    sh.cell(2, head.index("담은 날") + 1).value = dt(2026, 12, 1)
+    sh.cell(2, head.index("총점") + 1).value = "61.5"
+    pr = wb["진행"]
+    pr.cell(2, [c.value for c in pr[1]].index("상태") + 1).value = "모름"
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    up = store.load(buf)["c1"]
+    assert up["added"] == "2026-12-01" and up["total"] == 61.5 and up["status"] == "미연락" and up["sales"] == 12
+    from openpyxl import Workbook
+    other = BytesIO()
+    Workbook().save(other)                                  # 형식이 다른 엑셀
+    for bad in (BytesIO(b"not excel"), BytesIO(other.getvalue())):
+        try:
+            store.load(bad)
+            assert False, "작업 파일이 아니면 거부"
+        except ValueError:
+            pass
     # 30일 지나면 원 데이터(구독자·조회수·이메일)만 비우고 점수·결과는 남긴다
     store.purge(ws, date(2027, 1, 7))
     assert ws["c1"]["subs"] is None and ws["c1"]["median_views"] is None
@@ -136,6 +194,9 @@ def test_mail():
     subject, body = mail.render(mail.fields(rec, {"회사명": "독도수산", "담당자": ""}))
     assert subject == "(광고) [독도새우] 수부해TV님께 광고·판매 협업을 제안드립니다"
     assert "독도수산" in body and "[담당자]" in body and "15만원 ~ 30만원" in body and "독도새우 먹방" in body
+    # 사용자가 고친 틀: 짝 없는 중괄호·모르는 칸에서 오류 없이 [칸]으로 남는다
+    assert mail.render(mail.fields(rec, {}), "제목: {채널명} {x\n{상품} {없는칸} {회사명}") == (
+        "수부해TV {x", "독도새우 [없는칸] [회사명]\n")
     assert mail.valid("a.b@gmail.com") and not mail.valid("a@b.com\nBcc: x@y.com") and not mail.valid(None)
 
     sent = []
@@ -144,17 +205,19 @@ def test_mail():
         def __init__(self, *a, **k): pass
         def __enter__(self): return self
         def __exit__(self, *a): pass
-        def login(self, u, p): assert u == "me@gmail.com" and p == "pw"
+        def login(self, u, p): assert u == "me@works.co.kr" and p == "pw"
         def send_message(self, m):
             if m["To"] == "bad@x.com":
                 raise mail.smtplib.SMTPRecipientsRefused({})
             sent.append((m["To"], m["Subject"]))
+            files = [(a.get_filename(), a.get_content_type(), a.get_content()) for a in m.iter_attachments()]
+            assert files == [("명함.png", "image/png", b"PNG")], files
 
-    import os
-    os.environ.update(SMTP_USER="me@gmail.com", SMTP_PASSWORD="pw")
     real, mail.smtplib.SMTP_SSL, mail.SEND_GAP_SEC = mail.smtplib.SMTP_SSL, FakeSMTP, 0
     try:
-        errs = mail.send_all([("a@x.com", "s1", "b"), ("bad@x.com", "s2", "b"), ("c@x.com", "s3", "b")])
+        errs = mail.send_all([("a@x.com", "s1", "b"), ("bad@x.com", "s2", "b"), ("c@x.com", "s3", "b")],
+                             "me@works.co.kr", "pw", *mail.PROVIDERS["네이버 웍스"][:2],
+                             attachments=[mail.attachment("명함.png", b"PNG")])
     finally:
         mail.smtplib.SMTP_SSL = real
     assert sent == [("a@x.com", "s1"), ("c@x.com", "s3")] and errs[0] is None and errs[1] and errs[2] is None

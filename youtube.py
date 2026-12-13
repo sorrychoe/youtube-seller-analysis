@@ -9,8 +9,11 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import detect
+
 FETCH_N = 50                  # 채널별로 받는 최근 영상 수
-SEARCH_PAGES = 2              # search.list 50개 × 2페이지 = 200 유닛
+TARGET_CHANNELS = 30          # 검색으로 이만큼(조건에 맞는 채널) 모이면 페이지를 그만 넘긴다
+MAX_SEARCH_PAGES = 4          # search.list 최대 4페이지(50개씩) = 최대 400 유닛
 SHORTS_MAX_SEC = 180          # 쇼츠 최대 길이
 COMMENT_TOP_CHANNELS = 20     # 구매 의향 댓글을 볼 상위 채널 수
 COMMENT_VIDEOS = 3            # 채널당 댓글을 볼 영상 수 (조회수 상위)
@@ -113,6 +116,7 @@ def fetch_videos(key, ids):
                 "title": sn.get("title", ""),
                 "description": sn.get("description", ""),
                 "tags": sn.get("tags", []),
+                "category": sn.get("categoryId"),
                 "published": sn["publishedAt"],
                 "seconds": iso_seconds(v["contentDetails"].get("duration")),
                 "views": int(st.get("viewCount", 0)),
@@ -125,23 +129,32 @@ def fetch_videos(key, ids):
     return out
 
 
-def search_ids(key, keyword, fmt, since):
-    """search.list → 영상 ID. 페이지당 100 유닛."""
-    ids, token = [], None
-    for _ in range(SEARCH_PAGES):
-        params = dict(part="snippet", q=keyword, type="video", maxResults=50, regionCode="KR",
-                      relevanceLanguage="ko", publishedAfter=since.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                      videoDuration="short" if fmt == "쇼츠" else "any")   # short = 4분 미만, 정확한 길이는 뒤에서 거름
-        if fmt == "라이브":
-            params["eventType"] = "completed"   # 끝난 라이브 방송만
-        if token:
-            params["pageToken"] = token
-        r = api(key, "search", **params)
-        ids += [it["id"]["videoId"] for it in r.get("items", [])]
-        token = r.get("nextPageToken")
-        if not token:
-            break
-    return ids
+def search_page(key, keyword, fmt, since, token=None):
+    """search.list 한 페이지 → (영상 ID, 다음 페이지 토큰). 100 유닛."""
+    params = dict(part="snippet", q=keyword, type="video", maxResults=50, regionCode="KR",
+                  relevanceLanguage="ko", publishedAfter=since.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  videoDuration="short" if fmt == "쇼츠" else "any")   # short = 4분 미만, 정확한 길이는 뒤에서 거름
+    if fmt == "라이브":
+        params["eventType"] = "completed"   # 끝난 라이브 방송만
+    if token:
+        params["pageToken"] = token
+    r = api(key, "search", **params)
+    return [it["id"]["videoId"] for it in r.get("items", [])], r.get("nextPageToken")
+
+
+def live_info(key, cid, now):
+    """채널의 라이브 영상(UULV 재생목록, 비공식) → {"count": 최근 50개 중 수, "last": 마지막 라이브 날짜}. 1 유닛, 24시간 캐시."""
+    p = CACHE_DIR / f"lv_{cid}.json"
+    if (v := _read(p, now)) is not None:
+        return v
+    try:
+        r = api(key, "playlistItems", part="contentDetails", playlistId="UULV" + cid[2:], maxResults=50)
+        dates = [it["contentDetails"].get("videoPublishedAt", "") for it in r.get("items", [])]
+    except ApiError:          # 라이브가 한 번도 없으면 재생목록이 없다(404)
+        dates = []
+    v = {"count": len(dates), "last": max(dates)[:10] if dates else None}
+    _write(p, now, v)
+    return v
 
 
 def fetch_channels(key, ids):
@@ -224,19 +237,29 @@ def _channel_path(cid, fmt):
 
 # ── 셀러 찾기 ─────────────────────────────────────────────
 def find_sellers(key, keyword, fmt, period_days, min_subs, max_subs, now,
-                 log=lambda m: None, progress=lambda i, n: None):
+                 log=lambda m: None, progress=lambda i, n: None, exclude_news=True):
     """키워드 영상을 올린 채널 → [{채널 정보, videos: 최근 영상, hits: 키워드 영상}]. fmt: FORMATS 중 하나."""
     CACHE_DIR.mkdir(exist_ok=True)
     clean_cache(now)
     since = now - timedelta(days=period_days)
 
     # 1~2. 검색 → 영상 상세 → 키워드·형식 확인 (같은 조건은 24시간 재사용)
-    qkey = hashlib.sha1(f"{norm(keyword)}|{fmt}|{period_days}".encode()).hexdigest()[:16]
+    #      조건(구독자 범위·언론사 아님)에 맞는 채널이 TARGET_CHANNELS개 모일 때까지 페이지를 넘긴다
+    qkey = hashlib.sha1(f"{norm(keyword)}|{fmt}|{period_days}|{min_subs}|{max_subs}|{exclude_news}".encode()).hexdigest()[:16]
     qpath = CACHE_DIR / f"q_{qkey}.json"
     hits = _read(qpath, now)
     if hits is None:
-        found = fetch_videos(key, search_ids(key, keyword, fmt, since))
-        hits = [v for v in found if has_keyword(v, keyword) and fits_format(v, fmt)]
+        hits, token, infos = [], None, {}
+        for page in range(MAX_SEARCH_PAGES):
+            ids, token = search_page(key, keyword, fmt, since, token)
+            hits += [v for v in fetch_videos(key, ids) if has_keyword(v, keyword) and fits_format(v, fmt)]
+            new = list({v["channel_id"] for v in hits} - infos.keys())
+            infos |= fetch_channels(key, new)
+            ok = [c for c in infos.values() if c["subs"] is not None and min_subs <= c["subs"] <= max_subs
+                  and not (exclude_news and detect.is_news_profile(c))]
+            if len(ok) >= TARGET_CHANNELS or not token:
+                break
+        log(f"유튜브 검색 {page + 1}페이지 (조건에 맞는 채널 {len(ok)}개)")
         _write(qpath, now, hits)
     hits_by_ch = {}
     for v in hits:
@@ -250,16 +273,81 @@ def find_sellers(key, keyword, fmt, period_days, min_subs, max_subs, now,
             hits_by_ch[ch["id"]] = []
     log(f"키워드 영상을 올린 채널 {len(hits_by_ch)}개")
 
+    return _build(key, hits_by_ch, keyword, fmt, since, now, log, progress,
+                  subs_range=(min_subs, max_subs), exclude_news=exclude_news, commerce_only=fmt == "라이브")
+
+
+# ── 올린 셀러 목록 ─────────────────────────────────────────
+MAX_UPLOAD = 100              # 한 번에 분석하는 최대 채널 수 (채널당 약 3 유닛 + 댓글)
+CHANNEL_ID_RE = re.compile(r"UC[\w-]{22}")
+HANDLE_URL_RE = re.compile(r"youtube\.com/(@[^/?#\s]+)")
+USER_URL_RE = re.compile(r"youtube\.com/user/([^/?#\s]+)")
+
+
+def parse_channel_refs(cells):
+    """파일의 칸들 → [("id", UC…) | ("handle", @…) | ("user", 이름)] (중복 제거, 나온 순서).
+
+    채널 ID·채널 주소(/channel/, /@핸들, /user/)·칸 전체가 @핸들인 것만 읽는다. 이메일의 @는 무시한다.
+    """
+    refs = []
+    for cell in cells:
+        t = urllib.parse.unquote(str(cell or "")).strip()
+        refs += [("id", m) for m in CHANNEL_ID_RE.findall(t)]
+        refs += [("handle", m) for m in HANDLE_URL_RE.findall(t)]
+        refs += [("user", m) for m in USER_URL_RE.findall(t)]
+        if re.fullmatch(r"@[^\s@/]+", t):
+            refs.append(("handle", t))
+    return list(dict.fromkeys(refs))
+
+
+def resolve_channels(key, refs):
+    """@핸들·/user/ 이름 → 채널 ID (1 유닛씩). 반환: (채널 ID 목록, 못 찾은 것 목록)."""
+    ids, missing = [], []
+    for kind, v in refs:
+        if kind == "id":
+            ids.append(v)
+            continue
+        try:
+            r = api(key, "channels", part="id", **({"forHandle": v} if kind == "handle" else {"forUsername": v}))
+        except ApiError:
+            r = {}
+        if r.get("items"):
+            ids.append(r["items"][0]["id"])
+        else:
+            missing.append(v)
+    return list(dict.fromkeys(ids)), missing
+
+
+def upload_sellers(key, cids, keyword, fmt, period_days, now, log=lambda m: None, progress=lambda i, n: None):
+    """올린 채널들 → 셀러 (find_sellers와 같은 형태). 검색은 하지 않고, 키워드 영상은 최근 영상에서 찾는다.
+
+    사용자가 고른 채널이라 구독자 범위·언론사·라이브커머스 필터는 쓰지 않는다.
+    """
+    CACHE_DIR.mkdir(exist_ok=True)
+    clean_cache(now)
+    return _build(key, {cid: [] for cid in cids}, keyword, fmt, now - timedelta(days=period_days), now, log, progress)
+
+
+def _build(key, hits_by_ch, keyword, fmt, since, now, log, progress,
+           subs_range=None, exclude_news=False, commerce_only=False):
+    """채널 → 채널 정보·최근 영상·키워드 영상을 붙인 셀러 목록 (§4.1 3~4단계, 필터 포함)."""
     # 3. 채널 정보 (캐시가 오래된 것만 새로 받음) → 구독자 범위로 거름
     cached = {cid: _read(_channel_path(cid, fmt), now) for cid in hits_by_ch}
     info = fetch_channels(key, [cid for cid, c in cached.items() if c is None])
     sellers = []
-    targets = [cid for cid in hits_by_ch
-               if (c := cached[cid] or info.get(cid)) and c["subs"] is not None
-               and min_subs <= c["subs"] <= max_subs]
-    skipped = len(hits_by_ch) - len(targets)
-    if skipped:
-        log(f"구독자 범위 밖이거나 구독자 수를 숨긴 채널 {skipped}개 제외")
+    gone = [cid for cid in hits_by_ch if not (cached[cid] or info.get(cid))]
+    if gone:
+        log(f"찾을 수 없는 채널 {len(gone)}개 (삭제·비공개?): " + ", ".join(gone[:5]))
+    targets = [cid for cid in hits_by_ch if cid not in gone]
+    if subs_range:
+        lo, hi = subs_range
+        targets = [cid for cid in targets if (c := cached[cid] or info[cid])["subs"] is not None and lo <= c["subs"] <= hi]
+        if skipped := len(hits_by_ch) - len(gone) - len(targets):
+            log(f"구독자 범위 밖이거나 구독자 수를 숨긴 채널 {skipped}개 제외")
+    news, not_commerce = [], []
+    if exclude_news:   # 이름·설명으로 먼저 거른다 (최근 영상 받는 비용 절약)
+        news = [c["title"] for cid in targets if detect.is_news_profile(c := cached[cid] or info[cid])]
+        targets = [cid for cid in targets if not detect.is_news_profile(cached[cid] or info[cid])]
 
     # 4. 최근 영상
     for i, cid in enumerate(targets, 1):
@@ -275,5 +363,17 @@ def find_sellers(key, keyword, fmt, period_days, min_subs, max_subs, now,
         seen = {v["id"] for v in hits_by_ch[cid]}
         recent_hits = [v for v in ch["videos"] if has_keyword(v, keyword) and v["id"] not in seen
                        and datetime.fromisoformat(v["published"]) >= since]
-        sellers.append({**ch, "hits": hits_by_ch[cid] + recent_hits})
+        if exclude_news and detect.is_news(ch, ch["videos"]):
+            news.append(ch["title"])
+            continue
+        if commerce_only and not detect.is_live_commerce(ch["videos"]):
+            not_commerce.append(ch["title"])
+            continue
+        sellers.append({**ch, "hits": hits_by_ch[cid] + recent_hits,
+                        "live": live_info(key, cid, now)})   # 라이브 영상 유무 (§3 라이브 필터)
+    if not_commerce:
+        log(f"라이브에서 판매하지 않는 채널 {len(not_commerce)}개 제외(라이브커머스 셀러만): "
+            + ", ".join(not_commerce[:10]) + (" 외" if len(not_commerce) > 10 else ""))
+    if news:
+        log(f"언론사·방송사로 보이는 채널 {len(news)}개 제외: " + ", ".join(news[:10]) + (" 외" if len(news) > 10 else ""))
     return sellers

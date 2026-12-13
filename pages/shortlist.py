@@ -7,8 +7,29 @@ from scoring import GRADE_LABEL, won
 
 st.title("후보함")
 ws = st.session_state.ws
+
+# 작업 파일 올리기: 예전에 받은 작업 파일로 후보함·진행·결과를 되살린다 (배포 앱이 재시작돼 지워졌을 때)
+with st.expander("작업 파일 올리기", expanded=not ws):
+    up = st.file_uploader("이 앱의 `작업 파일 받기`로 받은 엑셀(.xlsx)", type="xlsx")
+    mode = st.radio("방식", ["합치기", "바꾸기"], horizontal=True,
+                    help="합치기: 지금 후보함에 더함(같은 채널은 올린 파일 내용으로). 바꾸기: 지금 후보함을 지우고 파일 내용으로.")
+    if up and st.button("올리기", type="primary"):
+        try:
+            loaded = store.load(up)
+        except ValueError as e:
+            st.error(str(e))
+        else:
+            if mode == "바꾸기":
+                ws.clear()
+            ws.update(loaded)
+            store.save(ws)
+            st.session_state.upload_msg = f"작업 파일에서 후보 {len(loaded)}명을 불러왔습니다 ({mode})."
+            st.rerun()
+if msg := st.session_state.pop("upload_msg", None):
+    st.success(msg)
+
 if not ws:
-    st.info("후보함이 비어 있습니다. '셀러 찾기'에서 셀러를 누르고 `후보 담기`를 누르세요.")
+    st.info("후보함이 비어 있습니다. '셀러 찾기'에서 셀러를 누르고 `후보 담기`를 누르거나, 위에서 작업 파일을 올리세요.")
     st.stop()
 
 last = st.session_state.get("result") or {}

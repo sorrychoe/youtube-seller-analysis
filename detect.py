@@ -58,3 +58,49 @@ def mcn(texts):
     """설명 글들에서 알려진 MCN 이름. 없으면 None."""
     t = _flat(" ".join(texts))
     return next((name for k, name in MCN_NAMES.items() if k in t), None)
+
+
+# 언론사·방송사 (추정). 라이브 검색에 뉴스 생중계가 많이 섞이기 때문에 뺀다. 셋 중 하나면 언론사로 본다:
+# ① 채널 이름에 NEWS_NAME_WORDS ② 채널 설명에 NEWS_DESC_WORDS ③ 최근 영상 절반 이상이 '뉴스/정치' 카테고리(25)
+# '방송'만으로는 안 본다: "OO 방송"이라는 개인 라이브 채널이 많다.
+NEWS_NAME_WORDS = ["뉴스", "news", "일보", "신문", "언론", "통신사", "방송국", "방송사", "kbs", "mbc", "sbs", "jtbc",
+                   "ytn", "mbn", "tv조선", "채널a", "연합", "obs", "tbs", "cbs", "bbs", "ebs"]
+NEWS_DESC_WORDS = ["언론사", "보도국", "보도본부", "기자", "방송(주)", "방송㈜", "방송주식회사", "신문사"]
+NEWS_CATEGORY = "25"
+NEWS_SHARE = 0.5
+
+
+def is_news_profile(channel):
+    """채널 이름·설명만으로 언론사로 보이는지 (최근 영상을 받기 전에 거르려고)."""
+    return (any(w in _flat(channel["title"]) for w in NEWS_NAME_WORDS)
+            or any(w in _flat(channel.get("description")) for w in NEWS_DESC_WORDS))
+
+
+def is_news(channel, videos):
+    """언론사·방송사로 보이는 채널인지 (추정)."""
+    if is_news_profile(channel):
+        return True
+    cats = [v["category"] for v in videos if v.get("category")]   # 예전 캐시에는 카테고리가 없음
+    return bool(cats) and sum(c == NEWS_CATEGORY for c in cats) / len(cats) >= NEWS_SHARE
+
+
+# 라이브커머스 셀러: 라이브 방송에서 물건을 파는 채널만 남긴다 (라이브 형식에서만, CLAUDE.md §4.2).
+# 방송 제목·설명에 판매 단어나 판매 링크가 있으면 '판매 방송'. 가격("10만원")·입금만으로는 안 본다(기도비·후원 계좌).
+# 최근 라이브 COMMERCE_RECENT개 중 판매 방송이 COMMERCE_SHARE 이상이고 COMMERCE_MIN개 이상이면 라이브커머스 셀러.
+# '라방'은 넣지 않는다: 뉴스 프로그램 이름("더라방")에 걸린다.
+COMMERCE_WORDS = ["판매", "공구", "공동구매", "특가", "최저가", "무료배송", "택배", "문자주문", "전화주문", "주문링크",
+                  "주문하기", "주문방법", "구매링크", "구매하기", "쇼핑몰", "스토어", "라이브커머스", "라이브쇼핑", "할인",
+                  "가격", "배송비"]
+COMMERCE_RECENT, COMMERCE_SHARE, COMMERCE_MIN = 12, 0.3, 2
+
+
+def is_commerce_video(video):
+    t = _flat(f"{video['title']} {video['description']}")
+    return any(w in t for w in COMMERCE_WORDS) or any(d in t for d in SHOP_DOMAINS)
+
+
+def is_live_commerce(videos):
+    """최근 라이브 방송들(최신순) → 라이브커머스 셀러인지 (추정)."""
+    vs = videos[:COMMERCE_RECENT]
+    n = sum(map(is_commerce_video, vs))
+    return n >= COMMERCE_MIN and n / len(vs) >= COMMERCE_SHARE

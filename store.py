@@ -2,8 +2,9 @@
 
 작업 공간 = {채널 ID: 기록}. 한 기록 = 셀러 하나(후보함 + 진행 상태 + 캠페인 결과).
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from io import BytesIO
+from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font
@@ -86,16 +87,54 @@ def _rows(sh, cols):
         yield {keys[h]: v for h, v in zip(head, vals) if h in keys}
 
 
-def load(path=PATH):
-    """작업 파일 → 작업 공간. 파일이 없으면 빈 작업 공간."""
-    if not path.exists():
+NUM_KEYS = {"total", "react", "fit", "buy", "subs", "median_views", "price_low", "price_high",
+            "contract", "views", "clicks", "sales"}
+DATE_KEYS = {"added", "status_date"}
+
+
+def _clean(rec, today):
+    """엑셀에서 읽은 값 정리. 업로드한 파일은 사용자가 엑셀에서 고쳤을 수 있다(날짜 형식, 숫자 문자열 등)."""
+    out = {}
+    for k, v in rec.items():
+        if k in NUM_KEYS:
+            try:
+                v = None if v in (None, "") else float(v)
+                v = int(v) if v is not None and v.is_integer() else v
+            except (TypeError, ValueError):
+                v = None
+        elif k in DATE_KEYS:
+            v = v.date().isoformat() if isinstance(v, datetime) else v.isoformat() if isinstance(v, date) \
+                else str(v)[:10] if v else today.isoformat()
+        elif v is not None:
+            v = str(v).strip() or None
+        out[k] = v
+    if out["status"] not in STATUSES:
+        out["status"] = STATUSES[0]
+    out["email"] = out["email"] or (out["emails"] or "").split(", ")[0] or None   # 예전 작업 파일
+    return out
+
+
+def load(src=PATH):
+    """작업 파일(경로 또는 업로드한 파일) → 작업 공간. 경로에 파일이 없으면 빈 작업 공간.
+
+    앱에서 받은 작업 파일 형식이 아니면 ValueError.
+    """
+    if isinstance(src, Path) and not src.exists():
         return {}
-    wb = load_workbook(path, read_only=True)
-    ws = {r["id"]: {k: None for _, k in CAND_COLS + PROG_COLS} | r for r in _rows(wb["후보함"], CAND_COLS)}
-    for r in _rows(wb["진행"], PROG_COLS):
-        if r["id"] in ws:
-            ws[r["id"]].update(r)
-    wb.close()
-    for rec in ws.values():   # 예전 작업 파일: 보낼 주소가 비어 있으면 찾은 이메일 첫 번째로
-        rec["email"] = rec["email"] or (rec["emails"] or "").split(", ")[0] or None
-    return purge(ws, date.today())
+    try:
+        wb = load_workbook(src, read_only=True)
+    except Exception as e:   # 엑셀이 아니거나 깨진 파일
+        raise ValueError("엑셀(.xlsx) 파일을 읽을 수 없습니다.") from e
+    try:
+        if "후보함" not in wb.sheetnames or [c.value for c in next(wb["후보함"].iter_rows(max_row=1))][:1] != ["채널 ID"]:
+            raise ValueError("'후보함' 시트가 없거나 형식이 다릅니다. 이 앱의 `작업 파일 받기`로 받은 파일을 올리세요.")
+        blank = {k: None for _, k in CAND_COLS + PROG_COLS}
+        ws = {str(r["id"]).strip(): blank | r for r in _rows(wb["후보함"], CAND_COLS) if r.get("id")}
+        if "진행" in wb.sheetnames:
+            for r in _rows(wb["진행"], PROG_COLS):
+                if r.get("id") and str(r["id"]).strip() in ws:
+                    ws[str(r["id"]).strip()].update(r)
+    finally:
+        wb.close()
+    today = date.today()
+    return purge({cid: _clean({**rec, "id": cid}, today) for cid, rec in ws.items()}, today)
