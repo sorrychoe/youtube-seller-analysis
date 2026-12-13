@@ -25,7 +25,7 @@ with st.form("search"):
     c1, c2, c3, c4, c5 = st.columns([1, 1, 1, 1, 1.2])
     min_subs = c1.number_input("최소 구독자", min_value=0, value=100_000, step=10_000)
     max_subs = c2.number_input("최대 구독자", min_value=0, value=1_000_000, step=100_000)
-    fmt = c3.selectbox("콘텐츠 형식", Y.FORMATS, help="기본은 쇼츠(3분 이하). 롱폼은 3분 초과")
+    fmt = c3.selectbox("콘텐츠 형식", Y.FORMATS, help="기본은 쇼츠(3분 이하). 롱폼은 3분 초과 업로드 영상. 라이브는 끝난 라이브 방송(다시보기)")
     period = c4.selectbox("최근 업로드 기간", list(PERIODS), index=3,
                           help="키워드 영상을 이 기간 안에 올린 채널만 찾습니다.")
     budget = c5.number_input("광고 예산 (원, 0 = 계산 안 함)", min_value=0, value=0, step=500_000)
@@ -170,7 +170,7 @@ if view:
 
 # ── ③-1 셀러 상세 ────────────────────────────────────────
 def video_link(v):
-    if 0 < v["seconds"] <= Y.SHORTS_MAX_SEC:
+    if not v.get("live") and 0 < v["seconds"] <= Y.SHORTS_MAX_SEC:
         return f"https://www.youtube.com/shorts/{v['id']}"
     return f"https://www.youtube.com/watch?v={v['id']}"
 

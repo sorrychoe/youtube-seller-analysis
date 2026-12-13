@@ -17,8 +17,8 @@ COMMENT_VIDEOS = 3            # 채널당 댓글을 볼 영상 수 (조회수 �
 COMMENTS_PER_VIDEO = 100      # 영상당 댓글 수 (commentThreads.list 1회 = 1 유닛)
 CACHE_TTL = timedelta(hours=24)
 CACHE_MAX_AGE = timedelta(days=30)   # YouTube API 약관: 30일 넘게 보관 금지
-FORMATS = ("쇼츠", "롱폼", "전체")      # 첫 번째가 기본값
-PLAYLIST_PREFIX = {"쇼츠": "UUSH", "롱폼": "UULF", "전체": "UU"}   # UUSH·UULF는 비공식
+FORMATS = ("쇼츠", "롱폼", "라이브", "전체")      # 첫 번째가 기본값
+PLAYLIST_PREFIX = {"쇼츠": "UUSH", "롱폼": "UULF", "라이브": "UULV", "전체": "UU"}   # UUSH·UULF·UULV는 비공식
 
 ROOT = Path(__file__).parent
 CACHE_DIR = ROOT / "cache"
@@ -80,11 +80,15 @@ def has_keyword(video, keyword):
 
 
 def fits_format(video, fmt):
+    """라이브 = 끝난 라이브 방송(다시보기). 쇼츠·롱폼은 라이브가 아닌 업로드 영상. 0초(방송 전·중)는 모두 제외."""
+    live = video.get("live", False)   # 예전 캐시에는 없음
     if fmt == "쇼츠":
-        return 0 < video["seconds"] <= SHORTS_MAX_SEC
+        return not live and 0 < video["seconds"] <= SHORTS_MAX_SEC
     if fmt == "롱폼":
-        return video["seconds"] > SHORTS_MAX_SEC
-    return video["seconds"] > 0   # 라이브 대기(0초) 제외
+        return not live and video["seconds"] > SHORTS_MAX_SEC
+    if fmt == "라이브":
+        return live and video["seconds"] > 0
+    return video["seconds"] > 0
 
 
 def iso_seconds(d):
@@ -99,7 +103,8 @@ def iso_seconds(d):
 def fetch_videos(key, ids):
     out = []
     for i in range(0, len(ids), 50):
-        r = api(key, "videos", part="snippet,statistics,contentDetails", id=",".join(ids[i:i + 50]))
+        r = api(key, "videos", part="snippet,statistics,contentDetails,liveStreamingDetails",
+                id=",".join(ids[i:i + 50]))
         for v in r.get("items", []):
             st, sn = v.get("statistics", {}), v["snippet"]
             out.append({
@@ -113,6 +118,8 @@ def fetch_videos(key, ids):
                 "views": int(st.get("viewCount", 0)),
                 "likes": int(st["likeCount"]) if "likeCount" in st else None,
                 "comments": int(st["commentCount"]) if "commentCount" in st else None,
+                # ponytail: 최초 공개(프리미어)도 liveStreamingDetails가 있어 라이브로 잡힘. 문제되면 길이·제목으로 거름
+                "live": "actualStartTime" in v.get("liveStreamingDetails", {}),
             })
     out.sort(key=lambda v: v["published"], reverse=True)
     return out
@@ -125,6 +132,8 @@ def search_ids(key, keyword, fmt, since):
         params = dict(part="snippet", q=keyword, type="video", maxResults=50, regionCode="KR",
                       relevanceLanguage="ko", publishedAfter=since.strftime("%Y-%m-%dT%H:%M:%SZ"),
                       videoDuration="short" if fmt == "쇼츠" else "any")   # short = 4분 미만, 정확한 길이는 뒤에서 거름
+        if fmt == "라이브":
+            params["eventType"] = "completed"   # 끝난 라이브 방송만
         if token:
             params["pageToken"] = token
         r = api(key, "search", **params)
@@ -153,7 +162,7 @@ def fetch_channels(key, ids):
 
 
 def recent_videos(key, cid, fmt):
-    """형식별 재생목록(UUSH·UULF는 비공식)에서 최근 영상. 안 되면 전체 업로드에서 길이로 거른다."""
+    """형식별 재생목록(UUSH·UULF·UULV는 비공식)에서 최근 영상. 안 되면 전체 업로드에서 길이로 거른다."""
     def ids_of(pl):
         try:
             r = api(key, "playlistItems", part="contentDetails", playlistId=pl + cid[2:], maxResults=FETCH_N)

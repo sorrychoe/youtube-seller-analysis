@@ -24,6 +24,10 @@ def test_keyword_and_format():
     assert Y.has_keyword(v, "독도새우") and not Y.has_keyword(v, "간장게장")
     assert Y.fits_format(vid(1, 1, seconds=60), "쇼츠") and not Y.fits_format(vid(1, 1, seconds=600), "쇼츠")
     assert Y.fits_format(vid(1, 1, seconds=600), "롱폼") and not Y.fits_format(vid(1, 1, seconds=0), "전체")
+    live = {**vid(1, 1, seconds=3600), "live": True}
+    assert Y.fits_format(live, "라이브") and Y.fits_format(live, "전체")
+    assert not Y.fits_format(live, "롱폼") and not Y.fits_format(vid(1, 1, seconds=3600), "라이브")
+    assert not Y.fits_format({**live, "seconds": 0}, "라이브")      # 방송 전·중
     assert Y.iso_seconds("PT2M5S") == 125 and Y.iso_seconds("P0D") == 0
 
 
