@@ -9,8 +9,7 @@ import store
 
 st.title("제안 메일")
 # 나에게 테스트 발송에서 후보가 없을 때 쓰는 예시 셀러
-TEST_REC = {"title": "테스트 채널", "keyword": "", "fmt": "쇼츠", "hit_title": None, "median_views": None,
-            "price_low": 0, "price_high": 0}
+TEST_REC = {"title": "테스트 채널", "price_low": 150_000, "price_high": 300_000}
 ws = st.session_state.ws
 if test_report := st.session_state.pop("test_report", None):
     to, err = test_report
@@ -25,26 +24,12 @@ if report := st.session_state.pop("sent_report", None):
         if e:
             st.error(f"{t}: 보내지 못함 ({e})")
 
-# 보내는 사람 정보: 메일 틀의 {회사명}·{담당자}·{연락처}·{일정}을 채운다 (앱을 다시 열면 다시 입력)
-sender = st.session_state.setdefault("sender", {})
-with st.form("sender_form"):
-    st.markdown("**보내는 사람 정보**")
-    cols = st.columns(4)
-    hints = {"회사명": "예) 독도수산", "담당자": "예) 김영업 팀장", "연락처": "예) 010-0000-0000 / sales@…",
-             "일정": "예) 1월 중 업로드"}
-    vals = {k: c.text_input(k, value=sender.get(k, ""), placeholder=hints[k])
-            for k, c in zip(mail.SENDER_FIELDS, cols)}
-    if st.form_submit_button("저장"):
-        sender.update({k: v.strip() for k, v in vals.items()})
-        st.rerun()
-
 # 메일 틀: 모든 후보에게 같이 쓰는 틀. 저장하면 data/proposal.txt에 남는다(배포 앱은 재시작하면 기본 틀로 돌아감)
-FIELDS = ["채널명", "상품", "형식", "관련영상", "평균조회수", "단가하한", "단가상한", *mail.SENDER_FIELDS]
-with st.expander("메일 틀 고치기"):
+with st.expander("메일 틀 고치기 — 회사명·상품·담당자·연락처는 여기에 직접 쓰세요", expanded="[회사명]" in mail.template()):
     with st.form("tpl_form"):
         tpl = st.text_area("메일 틀 (첫 줄은 '제목: …')", value=mail.template(), height=420)
-        st.caption("자동으로 채워지는 칸: " + " ".join(f"{{{k}}}" for k in FIELDS)
-                   + " — 그 밖의 {칸}이나 빈 칸은 [칸]으로 남습니다.")
+        st.caption("셀러마다 자동으로 채워지는 칸은 {채널명}(채널 이름)과 {가격}(예상 단가 범위, 예: 15만원 ~ 30만원) 두 개뿐입니다. "
+                   "[회사명]처럼 대괄호로 된 곳은 직접 바꿔 쓰세요.")
         t1, t2 = st.columns([1, 4])
         if t1.form_submit_button("틀 저장", type="primary"):
             mail.save_template(tpl.replace("\r\n", "\n"))
@@ -52,6 +37,8 @@ with st.expander("메일 틀 고치기"):
         if t2.form_submit_button("기본 틀로 되돌리기"):
             mail.save_template(None)
             st.rerun()
+    if "[회사명]" in mail.template():
+        st.warning("틀에 아직 [회사명] 같은 빈 칸이 있습니다. 위 틀에서 직접 바꿔 쓰고 '틀 저장'을 누르세요.")
     if not mail.template().lstrip().startswith("제목:"):
         st.warning("틀 첫 줄이 '제목:'으로 시작하지 않아 첫 줄 전체가 제목이 됩니다.")
 
@@ -69,15 +56,8 @@ if not ok:
 names = {x["id"]: f"{x['title']} <{x['email']}>" for x in ok}
 picked = [] if not ok else st.multiselect("보낼 후보 (기본: 전부)", list(names), default=list(names)[:mail.MAX_PER_SEND],
                         format_func=names.get, max_selections=mail.MAX_PER_SEND)
-missing = [k for k in mail.SENDER_FIELDS if not sender.get(k)]
-if missing:
-    st.warning(f"보내는 사람 정보({', '.join(missing)})가 비어 있어 메일에 [{missing[0]}]처럼 남습니다. 위에서 채워 주세요.")
 
-if no_kw := [ws[i]["title"] for i in picked if not ws[i]["keyword"]]:
-    st.warning("상품 키워드 없이 담은 셀러(올린 파일로 분석)는 메일의 상품 자리가 '상품명'으로 나갑니다: "
-               + ", ".join(no_kw[:10]) + ". 키워드로 검색해 다시 담거나 아래 미리보기에서 고쳐 주세요.")
-
-# 첨부: 모든 메일에 같이 붙는다. 이번 화면에서만 쓰고 저장하지 않는다(앱을 다시 열면 다시 올림)
+# 사진·명함: 모든 메일 본문 아래에 보이게 넣는다(PDF 명함은 첨부 파일). 이번 화면에서만 쓰고 저장하지 않는다(앱을 다시 열면 다시 올림)
 a1, a2 = st.columns(2)
 photos = a1.file_uploader("사진 첨부 (여러 장)", type=["jpg", "jpeg", "png", "gif", "webp"], accept_multiple_files=True)
 card = a2.file_uploader("명함 첨부", type=["jpg", "jpeg", "png", "pdf"])
@@ -86,16 +66,22 @@ too_big = sum(len(d) for _, d, _ in files) > mail.MAX_ATTACH_MB * 1024 * 1024
 if too_big:
     st.error(f"첨부 파일 합계가 {mail.MAX_ATTACH_MB}MB를 넘습니다. 사진을 줄이거나 크기를 낮춰 주세요.")
 
-# 미리보기 = 셀러별 초안. 여기서 고친 내용이 그대로 나간다(틀·보내는 사람 정보를 바꾸면 다시 채워짐)
+# 미리보기 = 셀러별 초안. 여기서 고친 내용이 그대로 나간다(틀을 바꾸면 다시 채워짐)
 msgs = []
 for i in picked:
-    subject, body = mail.render(mail.fields(ws[i], sender))
+    subject, body = mail.render(mail.fields(ws[i]))
     sig = hash((subject, body))                 # 틀이 바뀌면 고친 내용 대신 새로 채운 초안을 보여준다
     with st.expander(f"미리보기·고치기 — {ws[i]['title']} <{ws[i]['email']}>"):
         subject = st.text_input("제목", value=subject, key=f"subj_{i}_{sig}")
         body = st.text_area("본문", value=body, height=360, key=f"body_{i}_{sig}")
-        if files:
-            st.caption("첨부: " + ", ".join(n for n, _, _ in files))
+        for n, d, mime in files:   # 메일에서도 본문 아래 이 순서로 보인다 (PDF는 첨부 파일)
+            if mime.startswith("image/"):
+                try:
+                    st.image(d, caption=n, width=300)
+                except OSError:   # 깨진 이미지: 미리보기만 못 하고 메일에는 그대로 넣는다
+                    st.caption(f"🖼 {n} (미리보기를 할 수 없는 이미지)")
+            else:
+                st.caption(f"📎 첨부 파일: {n}")
     msgs.append((ws[i]["email"], subject, body))
 
 # 메일 서비스·SMTP·계정: 발송할 때마다 화면에서 입력. 세션·파일·.env·Secrets 어디에도 저장하지 않는다
@@ -122,6 +108,7 @@ with st.form("send_form", clear_on_submit=True):
 if send or test:
     del st.session_state["send_pw"]   # 비밀번호는 지역 변수로만 쓰고, 입력칸 값은 세션에서 바로 지운다
     user = user.strip()
+    password = mail.clean_password(password, host)
     if send and not agree:
         st.warning("미리보기 확인에 체크해 주세요.")
         st.stop()
@@ -130,18 +117,27 @@ if send or test:
         st.stop()
     # ponytail: 비밀번호는 이 실행 동안만 메모리에 있다. 서버 메모리까지 지우는 건 파이썬에서 보장할 수 없다
     if test:   # 나에게 테스트: 첫 번째 후보의 메일(후보가 없으면 예시)을 보내는 주소로 1통
-        _, subject, body = msgs[0] if msgs else ("", *mail.render(mail.fields(TEST_REC, sender)))
+        _, subject, body = msgs[0] if msgs else ("", *mail.render(mail.fields(TEST_REC)))
         msgs = [(user, f"[테스트] {subject}", body)]
     bar = st.progress(0.0, text="보내는 중…")
     try:
-        errors = mail.send_all(msgs, user, password, host, port, from_name=sender.get("담당자", ""), attachments=files,
+        errors = mail.send_all(msgs, user, password, host, port, attachments=files,
                                progress=lambda i, n: bar.progress(i / n, text=f"보내는 중… {i}/{n}"))
-    except smtplib.SMTPAuthenticationError:
-        st.error(f"{provider} 로그인에 실패했습니다. 메일 주소와 비밀번호({pw_help})를 확인하세요. "
-                 "외부 메일 프로그램 사용이 꺼져 있으면 관리자에게 요청하세요. 아무것도 보내지 않았습니다.")
+    except mail.LoginError as e:
+        domain = user.rpartition("@")[2].lower()
+        if provider == "Gmail" and domain not in ("gmail.com", "googlemail.com"):
+            st.warning(f"'Gmail'을 골랐는데 주소가 @{domain}입니다. 회사(네이버 웍스) 메일이면 위에서 '네이버 웍스'를 고르세요. "
+                       "Gmail은 주소·비밀번호가 맞지 않으면 오류 없이 연결을 끊습니다.")
+        elif provider == "네이버 웍스" and domain in ("gmail.com", "naver.com"):
+            st.warning(f"'네이버 웍스'를 골랐는데 주소가 @{domain}입니다. 그 메일 서비스를 고르세요.")
+        st.error(f"{provider} 로그인이 거부됐습니다 ({e}). 아무것도 보내지 않았습니다.\n\n"
+                 f"1. 메일 서비스가 주소와 맞는지: 회사 네이버 웍스 주소면 '네이버 웍스', @gmail.com이면 'Gmail'\n"
+                 f"2. 비밀번호는 로그인 비밀번호가 아니라 {pw_help}\n"
+                 "3. 외부 메일 프로그램(SMTP) 사용이 켜져 있는지 — 꺼져 있으면 관리자에게 요청")
         st.stop()
-    except (smtplib.SMTPException, OSError) as e:
-        st.error(f"메일 서버에 연결하지 못했습니다({type(e).__name__}). 아무것도 보내지 않았습니다.")
+    except mail.ConnectError as e:
+        st.error(f"메일 서버에 접속하지 못했습니다 ({e}). SMTP 서버·포트(465 SSL / 587 STARTTLS)와 인터넷 연결을 "
+                 "확인하세요. 아무것도 보내지 않았습니다.")
         st.stop()
     finally:
         password = None

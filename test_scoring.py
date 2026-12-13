@@ -189,38 +189,67 @@ def test_calibrate():
 
 def test_mail():
     import mail
-    rec = {"title": "수부해TV", "keyword": "독도새우", "fmt": "쇼츠", "hit_title": "독도새우 먹방",
+    rec = {"title": "수부해TV", "keyword": "독도새우", "fmt": "쇼츠",
            "median_views": 30000, "price_low": 150000, "price_high": 300000}
-    subject, body = mail.render(mail.fields(rec, {"회사명": "독도수산", "담당자": ""}))
-    assert subject == "(광고) [독도새우] 수부해TV님께 광고·판매 협업을 제안드립니다"
-    assert "독도수산" in body and "[담당자]" in body and "15만원 ~ 30만원" in body and "독도새우 먹방" in body
+    subject, body = mail.render(mail.fields(rec), mail.TEMPLATE.read_text())   # 기본 틀: 변수는 채널명·가격뿐
+    assert subject == "(광고) 수부해TV님께 광고·판매 협업을 제안드립니다"
+    assert "제안 금액: 15만원 ~ 30만원" in body and "[회사명]" in body and "{" not in body
     # 사용자가 고친 틀: 짝 없는 중괄호·모르는 칸에서 오류 없이 [칸]으로 남는다
-    assert mail.render(mail.fields(rec, {}), "제목: {채널명} {x\n{상품} {없는칸} {회사명}") == (
-        "수부해TV {x", "독도새우 [없는칸] [회사명]\n")
+    assert mail.render(mail.fields(rec), "제목: {채널명} {x\n{가격} {없는칸} 독도수산") == (
+        "수부해TV {x", "15만원 ~ 30만원 [없는칸] 독도수산\n")
+    # 붙여넣은 앱 비밀번호: Gmail은 사이 공백 제거, 그 밖에는 앞뒤 공백만
+    assert mail.clean_password(" abcd efgh ijkl mnop ", "smtp.gmail.com") == "abcdefghijklmnop"
+    assert mail.clean_password(" a b ", "smtp.worksmobile.com") == "a b"
     assert mail.valid("a.b@gmail.com") and not mail.valid("a@b.com\nBcc: x@y.com") and not mail.valid(None)
 
-    sent = []
+    sent, logins = [], []
 
     class FakeSMTP:                       # 진짜 메일은 보내지 않는다
         def __init__(self, *a, **k): pass
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-        def login(self, u, p): assert u == "me@works.co.kr" and p == "pw"
+        drop_once = False                 # True면 다음 메일에서 서버가 연결을 한 번 끊는다
+        def quit(self): pass
+        def close(self): pass
+        def login(self, u, p):
+            if p == "gmail-reject":           # Gmail은 로그인을 거부할 때 연결을 끊는다
+                raise mail.smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
+            p.encode("ascii")                 # 진짜 smtplib처럼 ASCII가 아니면 UnicodeEncodeError
+            assert u == "me@works.co.kr" and p == "pw"
+            logins.append(u)
         def send_message(self, m):
+            if FakeSMTP.drop_once:
+                FakeSMTP.drop_once = False
+                raise mail.smtplib.SMTPServerDisconnected("closed")
             if m["To"] == "bad@x.com":
                 raise mail.smtplib.SMTPRecipientsRefused({})
             sent.append((m["To"], m["Subject"]))
-            files = [(a.get_filename(), a.get_content_type(), a.get_content()) for a in m.iter_attachments()]
-            assert files == [("명함.png", "image/png", b"PNG")], files
+            # 사진은 본문(HTML) 안에 cid로 보이고, PDF 명함은 첨부. 글자 본문도 남는다
+            if m.get_body(("html",)) is None:   # 첨부 없는 메일은 글자 본문만
+                return
+            page = m.get_body(("html",)).get_content()
+            parts = {p.get_filename(): p for p in m.walk() if p.get_filename()}
+            assert parts["사진.jpg"]["Content-ID"][1:-1] in page and parts["사진.jpg"].get_content_disposition() == "inline"
+            assert parts["명함.pdf"].get_content_disposition() == "attachment"
+            assert m.get_body(("plain",)).get_content() == "b\n"
 
     real, mail.smtplib.SMTP_SSL, mail.SEND_GAP_SEC = mail.smtplib.SMTP_SSL, FakeSMTP, 0
     try:
         errs = mail.send_all([("a@x.com", "s1", "b"), ("bad@x.com", "s2", "b"), ("c@x.com", "s3", "b")],
                              "me@works.co.kr", "pw", *mail.PROVIDERS["네이버 웍스"][:2],
-                             attachments=[mail.attachment("명함.png", b"PNG")])
+                             attachments=[mail.attachment("사진.jpg", b"JPG"), mail.attachment("명함.pdf", b"PDF")])
+        assert sent == [("a@x.com", "s1"), ("c@x.com", "s3")] and errs[0] is None and errs[1] and errs[2] is None
+        # 로그인 거부(Gmail의 연결 끊기, 한글 비밀번호)는 LoginError — 아무것도 안 보냄
+        for pw in ("gmail-reject", "비밀번호"):
+            try:
+                mail.send_all([("a@x.com", "s", "b")], "me@works.co.kr", pw, "smtp.gmail.com")
+                raise AssertionError("LoginError가 나야 함")
+            except mail.LoginError:
+                pass
+        # 보내는 도중 서버가 끊으면 다시 로그인해서 그 메일부터 보낸다
+        sent.clear(); logins.clear(); FakeSMTP.drop_once = True
+        errs = mail.send_all([("a@x.com", "s1", "b"), ("c@x.com", "s2", "b")], "me@works.co.kr", "pw", "smtp.worksmobile.com")
+        assert errs == [None, None] and sent == [("a@x.com", "s1"), ("c@x.com", "s2")] and len(logins) == 2
     finally:
         mail.smtplib.SMTP_SSL = real
-    assert sent == [("a@x.com", "s1"), ("c@x.com", "s3")] and errs[0] is None and errs[1] and errs[2] is None
 
 
 if __name__ == "__main__":

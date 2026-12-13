@@ -345,10 +345,9 @@ if r:
         st.caption(f"확인한 댓글 {r['comments_checked']}개 중 구매 의향 댓글이 없습니다.")
 
     with st.expander("제안 메일 초안"):
-        st.caption("[대괄호] 부분은 '제안 메일' 화면의 보내는 사람 정보로 채워집니다. 틀은 '제안 메일' 화면의 "
-                   "'메일 틀 고치기'에서 바꿀 수 있습니다. 오른쪽 위 아이콘으로 복사합니다.")
-        subject, body = mail.render(mail.fields(store.snapshot(r, kw, res["fmt"], date.today()),
-                                                st.session_state.get("sender", {})))
+        st.caption("{채널명}·{가격}만 셀러마다 채워집니다. [대괄호] 부분과 틀은 '제안 메일' 화면의 '메일 틀 고치기'에서 직접 바꿉니다. "
+                   "오른쪽 위 아이콘으로 복사합니다.")
+        subject, body = mail.render(mail.fields(store.snapshot(r, kw, res["fmt"], date.today())))
         st.code(f"제목: {subject}\n\n{body}", language=None, wrap_lines=True)
     if sl["id"] in ws:
         st.success("후보함에 담겨 있습니다. 왼쪽 '후보함'에서 예산을, '진행 관리'에서 섭외 상태를 관리합니다.")
