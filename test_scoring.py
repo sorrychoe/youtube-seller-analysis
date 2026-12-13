@@ -193,10 +193,22 @@ def test_mail():
            "median_views": 30000, "price_low": 150000, "price_high": 300000}
     subject, body = mail.render(mail.fields(rec), mail.TEMPLATE.read_text())   # 기본 틀: 변수는 채널명·가격뿐
     assert subject == "(광고) 수부해TV님께 광고·판매 협업을 제안드립니다"
-    assert "제안 금액: 15만원 ~ 30만원" in body and "[회사명]" in body and "{" not in body
+    assert "제안 금액: 15만원 ~ 30만원" in body and "[회사명]" in body
+    assert mail.IMG_RE.sub("", body).count("{") == 0   # 남는 중괄호는 이미지 자리 {사진}·{명함}뿐
     # 사용자가 고친 틀: 짝 없는 중괄호·모르는 칸에서 오류 없이 [칸]으로 남는다
     assert mail.render(mail.fields(rec), "제목: {채널명} {x\n{가격} {없는칸} 독도수산") == (
         "수부해TV {x", "15만원 ~ 30만원 [없는칸] 독도수산\n")
+    # 이미지 자리: {사진2}는 둘째 사진, {사진}은 나머지, {명함}은 명함. 자리 표시 줄은 빈 줄 없이 지워진다
+    p1, p2, p3 = (mail.attachment(f"p{n}.png", b"x") for n in (1, 2, 3))
+    c = mail.attachment("card.png", b"x", "명함")
+    body = mail.render(mail.fields(rec), "제목: s\n가\n{사진2}\n나 {사진}\n다\n{명함}\n{사진9}\n")[1]
+    assert [x if t == "text" else x[0] for t, x in mail.layout(body, [p1, p2, p3, c])] == [
+        "가\n", "p2.png", "나 ", "p1.png", "p3.png", "\n다\n", "card.png"]
+    assert [x if t == "text" else x[0] for t, x in mail.layout("가\n{명함}\n나\n", [p1])] == ["가\n", "나\n", "p1.png"]
+    m = mail.message("me@x.com", "", "a@x.com", "s", "가\n{사진}\n나\n", [p1])
+    assert m.get_body(("plain",)).get_content() == "가\n나\n"
+    page = m.get_body(("html",)).get_content()
+    assert page.index("가") < page.index("cid:") < page.index("나")
     # 붙여넣은 앱 비밀번호: Gmail은 사이 공백 제거, 그 밖에는 앞뒤 공백만
     assert mail.clean_password(" abcd efgh ijkl mnop ", "smtp.gmail.com") == "abcdefghijklmnop"
     assert mail.clean_password(" a b ", "smtp.worksmobile.com") == "a b"
@@ -235,7 +247,7 @@ def test_mail():
     try:
         errs = mail.send_all([("a@x.com", "s1", "b"), ("bad@x.com", "s2", "b"), ("c@x.com", "s3", "b")],
                              "me@works.co.kr", "pw", *mail.PROVIDERS["네이버 웍스"][:2],
-                             attachments=[mail.attachment("사진.jpg", b"JPG"), mail.attachment("명함.pdf", b"PDF")])
+                             attachments=[mail.attachment("사진.jpg", b"JPG"), mail.attachment("명함.pdf", b"PDF", "명함")])
         assert sent == [("a@x.com", "s1"), ("c@x.com", "s3")] and errs[0] is None and errs[1] and errs[2] is None
         # 로그인 거부(Gmail의 연결 끊기, 한글 비밀번호)는 LoginError — 아무것도 안 보냄
         for pw in ("gmail-reject", "비밀번호"):

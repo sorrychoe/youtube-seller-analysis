@@ -29,6 +29,7 @@ SEND_GAP_SEC = 2              # 메일 사이 간격 (한꺼번에 몰아 보내
 FIELDS = ("채널명", "가격")      # 틀에서 셀러마다 바뀌는 칸. 회사명·상품 등은 틀에 직접 쓴다
 MAX_ATTACH_MB = 10            # 첨부(사진·명함) 합계 한도. 받는 쪽 서버가 큰 메일을 거부할 수 있음
 FIELD_RE = re.compile(r"\{(\w+)\}")
+IMG_RE = re.compile(r"\{(사진\d*|명함)\}")   # 이미지 자리: {사진} 남은 사진 전부, {사진1}·{사진2}… 그 사진 한 장, {명함}
 
 
 def fields(rec):
@@ -54,14 +55,40 @@ def render(values, tpl=None):
     """틀 채우기 → (제목, 본문). 틀의 첫 줄이 '제목: …'. {채널명}·{가격}만 바꾸고, 모르는 {칸}은 [칸]으로 남긴다.
 
     str.format을 쓰지 않는다: 사용자가 고친 틀의 짝 없는 중괄호에서 오류가 나지 않게."""
-    text = FIELD_RE.sub(lambda m: str(values.get(m[1]) or f"[{m[1]}]"), tpl if tpl is not None else template())
+    text = FIELD_RE.sub(lambda m: m[0] if IMG_RE.fullmatch(m[0]) else str(values.get(m[1]) or f"[{m[1]}]"), tpl if tpl is not None else template())
     first, _, body = text.strip().partition("\n")
     return first.removeprefix("제목:").strip(), body.strip() + "\n"
 
 
-def attachment(name, data):
-    """업로드 파일 → (파일 이름, 내용, MIME 형식)."""
-    return name, data, mimetypes.guess_type(name)[0] or "application/octet-stream"
+def attachment(name, data, role="사진"):
+    """업로드 파일 → (파일 이름, 내용, MIME 형식, 역할 '사진'·'명함')."""
+    return name, data, mimetypes.guess_type(name)[0] or "application/octet-stream", role
+
+
+def layout(body, attachments):
+    """본문 + 첨부 → 메일에 보이는 순서 [("text", 글) | ("img", 첨부)].
+
+    {사진N}은 N번째 사진, {사진}은 번호로 안 쓴 나머지 사진 전부, {명함}은 명함 이미지 자리.
+    자리를 안 정한 이미지는 끝에 붙는다(사진 → 명함). 이미지 없는 자리 표시는 지운다.
+    자리 표시만 있는 줄은 줄째 지워 빈 줄이 남지 않게 한다. PDF 명함은 본문에 못 넣으니 첨부 파일로만 간다.
+    """
+    photos = [a for a in attachments if a[3] == "사진" and a[2].startswith("image/")]
+    cards = [a for a in attachments if a[3] == "명함" and a[2].startswith("image/")]
+    body = re.sub(r"^[ \t]*(\{(?:사진\d*|명함)\})[ \t]*\n", r"\1", body, flags=re.M)
+    numbered = {int(n) for n in re.findall(r"\{사진(\d+)\}", body)}
+    rest = [a for n, a in enumerate(photos, 1) if n not in numbered]
+    out, placed, pos = [], set(), 0
+    for mt in IMG_RE.finditer(body):
+        out.append(("text", body[pos:mt.start()]))
+        pos, k = mt.end(), mt[1]
+        imgs = cards if k == "명함" else rest if k == "사진" else photos[int(k[2:]) - 1:int(k[2:])] if int(k[2:]) else []
+        for a in imgs:
+            if id(a) not in placed:
+                placed.add(id(a))
+                out.append(("img", a))
+    out.append(("text", body[pos:]))
+    out += [("img", a) for a in photos + cards if id(a) not in placed]
+    return [s for s in out if s[0] == "img" or s[1]]
 
 
 def valid(addr):
@@ -69,23 +96,24 @@ def valid(addr):
 
 
 def message(user, from_name, to, subject, body, attachments=()):
-    """메일 한 통. 이미지(사진·명함)는 본문 아래에 순서대로 보이게 넣고(HTML + cid), 그 밖의 파일(PDF 명함)은 첨부.
+    """메일 한 통. 이미지(사진·명함)는 본문의 정한 자리에 보이게 넣고(HTML + cid, layout 참고), PDF 명함은 첨부.
 
-    HTML을 못 보는 메일 프로그램을 위해 글자 본문도 함께 넣는다."""
+    HTML을 못 보는 메일 프로그램을 위해 글자 본문(자리 표시는 뺀)도 함께 넣는다."""
     m = EmailMessage()
     m["From"], m["To"], m["Subject"] = formataddr((from_name, user)), to, subject
-    m.set_content(body)
-    images = [a for a in attachments if a[2].startswith("image/")]
+    seg = layout(body, attachments)
+    m.set_content("".join(x for t, x in seg if t == "text"))
+    images = [x for t, x in seg if t == "img"]
     if images:
-        cids = [make_msgid() for _ in images]
-        m.add_alternative(
-            f'<div style="white-space:pre-wrap;font-family:sans-serif">{html.escape(body)}</div>'
-            + "".join(f'<p><img src="cid:{c[1:-1]}" alt="{html.escape(n)}" style="max-width:600px;height:auto"></p>'
-                      for c, (n, _, _) in zip(cids, images)), subtype="html")
+        cid = {id(a): make_msgid() for a in images}
+        m.add_alternative("".join(
+            f'<div style="white-space:pre-wrap;font-family:sans-serif">{html.escape(x)}</div>' if t == "text" else
+            f'<p><img src="cid:{cid[id(x)][1:-1]}" alt="{html.escape(x[0])}" style="max-width:600px;height:auto"></p>'
+            for t, x in seg), subtype="html")
         page = m.get_payload()[1]
-        for c, (name, data, mime) in zip(cids, images):
-            page.add_related(data, *mime.split("/", 1), cid=c, filename=name, disposition="inline")
-    for name, data, mime in attachments:
+        for a in images:
+            page.add_related(a[1], *a[2].split("/", 1), cid=cid[id(a)], filename=a[0], disposition="inline")
+    for name, data, mime, _ in attachments:
         if not mime.startswith("image/"):
             m.add_attachment(data, *mime.split("/", 1), filename=name)
     return m

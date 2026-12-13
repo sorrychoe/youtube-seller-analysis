@@ -29,7 +29,9 @@ with st.expander("메일 틀 고치기 — 회사명·상품·담당자·연락�
     with st.form("tpl_form"):
         tpl = st.text_area("메일 틀 (첫 줄은 '제목: …')", value=mail.template(), height=420)
         st.caption("셀러마다 자동으로 채워지는 칸은 {채널명}(채널 이름)과 {가격}(예상 단가 범위, 예: 15만원 ~ 30만원) 두 개뿐입니다. "
-                   "[회사명]처럼 대괄호로 된 곳은 직접 바꿔 쓰세요.")
+                   "[회사명]처럼 대괄호로 된 곳은 직접 바꿔 쓰세요.  \n"
+                   "이미지 자리: `{사진}` 올린 사진 전부(번호로 쓴 것 빼고) · `{사진1}` `{사진2}` … 그 사진 한 장 · `{명함}` 명함. "
+                   "자리를 안 정한 이미지는 메일 맨 아래에 붙습니다.")
         t1, t2 = st.columns([1, 4])
         if t1.form_submit_button("틀 저장", type="primary"):
             mail.save_template(tpl.replace("\r\n", "\n"))
@@ -57,12 +59,15 @@ names = {x["id"]: f"{x['title']} <{x['email']}>" for x in ok}
 picked = [] if not ok else st.multiselect("보낼 후보 (기본: 전부)", list(names), default=list(names)[:mail.MAX_PER_SEND],
                         format_func=names.get, max_selections=mail.MAX_PER_SEND)
 
-# 사진·명함: 모든 메일 본문 아래에 보이게 넣는다(PDF 명함은 첨부 파일). 이번 화면에서만 쓰고 저장하지 않는다(앱을 다시 열면 다시 올림)
+# 사진·명함: 틀의 {사진}·{사진N}·{명함} 자리에 보이게 넣는다(자리 없으면 맨 아래, PDF 명함은 첨부 파일). 이번 화면에서만 쓰고 저장하지 않는다(앱을 다시 열면 다시 올림)
 a1, a2 = st.columns(2)
-photos = a1.file_uploader("사진 첨부 (여러 장)", type=["jpg", "jpeg", "png", "gif", "webp"], accept_multiple_files=True)
-card = a2.file_uploader("명함 첨부", type=["jpg", "jpeg", "png", "pdf"])
-files = [mail.attachment(f.name, f.getvalue()) for f in [*photos, card] if f]
-too_big = sum(len(d) for _, d, _ in files) > mail.MAX_ATTACH_MB * 1024 * 1024
+photos = a1.file_uploader("사진 첨부 (여러 장)", type=["jpg", "jpeg", "png", "gif", "webp"], accept_multiple_files=True,
+                          help="올린 순서대로 {사진1}, {사진2} … 입니다. 틀의 {사진} 자리에 들어갑니다.")
+card = a2.file_uploader("명함 첨부", type=["jpg", "jpeg", "png", "pdf"], help="틀의 {명함} 자리에 들어갑니다. PDF는 첨부 파일로 갑니다.")
+files = [mail.attachment(f.name, f.getvalue()) for f in photos] + ([mail.attachment(card.name, card.getvalue(), "명함")] if card else [])
+if photos:
+    a1.caption(" · ".join(f"{{사진{n}}} {f.name}" for n, f in enumerate(photos, 1)))
+too_big = sum(len(a[1]) for a in files) > mail.MAX_ATTACH_MB * 1024 * 1024
 if too_big:
     st.error(f"첨부 파일 합계가 {mail.MAX_ATTACH_MB}MB를 넘습니다. 사진을 줄이거나 크기를 낮춰 주세요.")
 
@@ -73,15 +78,22 @@ for i in picked:
     sig = hash((subject, body))                 # 틀이 바뀌면 고친 내용 대신 새로 채운 초안을 보여준다
     with st.expander(f"미리보기·고치기 — {ws[i]['title']} <{ws[i]['email']}>"):
         subject = st.text_input("제목", value=subject, key=f"subj_{i}_{sig}")
-        body = st.text_area("본문", value=body, height=360, key=f"body_{i}_{sig}")
-        for n, d, mime in files:   # 메일에서도 본문 아래 이 순서로 보인다 (PDF는 첨부 파일)
-            if mime.startswith("image/"):
-                try:
-                    st.image(d, caption=n, width=300)
-                except OSError:   # 깨진 이미지: 미리보기만 못 하고 메일에는 그대로 넣는다
-                    st.caption(f"🖼 {n} (미리보기를 할 수 없는 이미지)")
-            else:
-                st.caption(f"📎 첨부 파일: {n}")
+        body = st.text_area("본문 ({사진}·{사진1}·{명함}을 옮기면 이미지 자리가 바뀝니다)", value=body, height=360,
+                            key=f"body_{i}_{sig}")
+        if files:   # 받는 사람에게 보이는 모습: 글과 이미지를 메일과 같은 순서로
+            st.markdown("**받는 사람에게 보이는 모습**")
+            with st.container(border=True):
+                for t, x in mail.layout(body, files):
+                    if t == "text":
+                        st.text(x)
+                        continue
+                    try:
+                        st.image(x[1], caption=x[0], width=300)
+                    except OSError:   # 깨진 이미지: 미리보기만 못 하고 메일에는 그대로 넣는다
+                        st.caption(f"🖼 {x[0]} (미리보기를 할 수 없는 이미지)")
+            for n, _, mime, _ in files:
+                if not mime.startswith("image/"):
+                    st.caption(f"📎 첨부 파일: {n}")
     msgs.append((ws[i]["email"], subject, body))
 
 # 메일 서비스·SMTP·계정: 발송할 때마다 화면에서 입력. 세션·파일·.env·Secrets 어디에도 저장하지 않는다
