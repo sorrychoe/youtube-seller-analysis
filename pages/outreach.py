@@ -1,5 +1,6 @@
-"""③-5 제안 메일 일괄 발송: 후보 고르기 → 미리보기 → 확인 후 한 명씩 발송."""
-import smtplib
+"""③-5 제안 메일 일괄 발송: 받는 사람(후보함 또는 명단 파일) → 미리보기 → 확인 후 한 명씩 발송."""
+import csv
+import io
 from datetime import date
 
 import streamlit as st
@@ -18,11 +19,17 @@ if test_report := st.session_state.pop("test_report", None):
     else:
         st.success(f"테스트 메일을 {to}(으)로 보냈습니다. 받은메일함(없으면 스팸함)을 확인하세요. 후보 상태는 그대로입니다.")
 if report := st.session_state.pop("sent_report", None):
-    sent = [t for t, e in report if e is None]
-    st.success(f"{len(sent)}명에게 보냈습니다. 상태를 '제안 발송'으로 바꿨습니다.")
-    for t, e in report:
+    rows, from_ws = report                       # rows = [(이름, 이메일, 오류 또는 None)]
+    sent = [r for r in rows if r[2] is None]
+    st.success(f"{len(sent)}명에게 보냈습니다. " + ("상태를 '제안 발송'으로 바꿨습니다." if from_ws else
+               "보낸 사람은 이 명단에서 다시 보내지 않습니다(앱을 다시 열기 전까지). 아래 결과 파일로 기록해 두세요."))
+    for name, to, e in rows:
         if e:
-            st.error(f"{t}: 보내지 못함 ({e})")
+            st.error(f"{name} <{to}>: 보내지 못함 ({e})")
+    buf = io.StringIO()
+    csv.writer(buf).writerows([("이름", "이메일", "결과", "보낸 날")] +
+                              [(n, to, "보냄" if e is None else f"실패: {e}", date.today().isoformat()) for n, to, e in rows])
+    st.download_button("발송 결과 받기 (CSV)", buf.getvalue().encode("utf-8-sig"), f"발송결과_{date.today()}.csv", "text/csv")
 
 # 메일 틀: 모든 후보에게 같이 쓰는 틀. 저장하면 data/proposal.txt에 남는다(배포 앱은 재시작하면 기본 틀로 돌아감)
 with st.expander("메일 틀 고치기 — 회사명·상품·담당자·연락처는 여기에 직접 쓰세요", expanded="[회사명]" in mail.template()):
@@ -44,20 +51,58 @@ with st.expander("메일 틀 고치기 — 회사명·상품·담당자·연락�
     if not mail.template().lstrip().startswith("제목:"):
         st.warning("틀 첫 줄이 '제목:'으로 시작하지 않아 첫 줄 전체가 제목이 됩니다.")
 
-# 보낼 수 있는 후보: 아직 연락 안 한(미연락) 후보 중 주소가 맞는 사람. 보낸 뒤엔 '제안 발송'으로 바뀌어 다시 안 보낸다.
-todo = [x for x in ws.values() if x["status"] == "미연락"]
-ok = [x for x in todo if mail.valid(x["email"])]
-no_addr = [x["title"] for x in todo if not mail.valid(x["email"])]
-st.markdown(f"**보낼 후보** — 미연락 {len(todo)}명 중 이메일 있는 {len(ok)}명")
-if no_addr:
-    st.caption("이메일이 없거나 형식이 틀려 제외: " + ", ".join(no_addr) + " → '진행 관리'에서 '보낼 이메일'을 넣으세요.")
-if not ok:
-    st.info("보낼 후보가 없습니다. '셀러 찾기'에서 후보를 담고, '진행 관리'에서 이메일을 확인하세요. "
-            "아래 `나에게 테스트 발송`으로 메일 설정은 미리 확인할 수 있습니다.")
+# 받는 사람: 후보함(유튜브에서 찾은 셀러) 또는 명단 파일(그립·틱톡 등 다른 플랫폼 셀러)
+# targets = {키: (이름, 이메일, 틀 값 {채널명, 가격})}
+FROM_WS, FROM_FILE = "후보함 후보", "명단 파일 올리기 (다른 플랫폼 셀러)"
+src = st.radio("받는 사람", [FROM_WS, FROM_FILE], horizontal=True)
+if src == FROM_WS:
+    # 아직 연락 안 한(미연락) 후보 중 주소가 맞는 사람. 보낸 뒤엔 '제안 발송'으로 바뀌어 다시 안 보낸다.
+    todo = [x for x in ws.values() if x["status"] == "미연락"]
+    ok = [x for x in todo if mail.valid(x["email"])]
+    no_addr = [x["title"] for x in todo if not mail.valid(x["email"])]
+    st.markdown(f"**보낼 후보** — 미연락 {len(todo)}명 중 이메일 있는 {len(ok)}명")
+    if no_addr:
+        st.caption("이메일이 없거나 형식이 틀려 제외: " + ", ".join(no_addr) + " → '진행 관리'에서 '보낼 이메일'을 넣으세요.")
+    if not ok:
+        st.info("보낼 후보가 없습니다. '셀러 찾기'에서 후보를 담고, '진행 관리'에서 이메일을 확인하세요. "
+                "아래 `나에게 테스트 발송`으로 메일 설정은 미리 확인할 수 있습니다.")
+    targets = {x["id"]: (x["title"], x["email"], mail.fields(x)) for x in ok}
+else:
+    # 명단 파일: 줄마다 이메일 하나. 후보함에는 넣지 않고, 보낸 주소는 이번 세션 동안 다시 안 보낸다
+    up = st.file_uploader("셀러 명단 (엑셀·CSV·텍스트)", type=["xlsx", "csv", "txt"],
+                          help="줄마다 이메일 하나. 열 이름에 '이름'(채널·셀러·닉네임)·'가격'(단가·금액)이 있으면 "
+                               "{채널명}·{가격}에 씁니다. 열 순서는 상관없습니다.")
+    sent_list = st.session_state.setdefault("list_sent", set())
+    targets = {}
+    if not up:
+        st.info("명단 파일을 올리세요. 예) 첫 줄에 `이름 | 이메일 | 가격`, 다음 줄부터 셀러 한 명씩. "
+                "이름이 없으면 이메일 @ 앞부분을 씁니다.")
+    else:
+        try:
+            people, bad = mail.read_list(mail.read_rows(up.name, up.getvalue()))
+        except ValueError as e:
+            st.error(str(e))
+            people, bad = [], 0
+        done = [p for p in people if p["email"].lower() in sent_list]
+        targets = {p["email"].lower(): (p["title"], p["email"], {"채널명": p["title"], "가격": p["price"]})
+                   for p in people if p["email"].lower() not in sent_list}
+        st.markdown(f"**명단** — 이메일 {len(people)}명 중 보낼 {len(targets)}명"
+                    + (f" (이번에 이미 보낸 {len(done)}명 제외)" if done else ""))
+        if bad:
+            st.caption(f"이메일이 없거나 형식이 틀린 줄 {bad}개는 뺐습니다.")
+        if people and all(p["price"] is None for p in people) and "{가격}" in mail.template():
+            st.warning("명단에 가격 열이 없어 메일의 {가격} 자리가 [가격]으로 남습니다. 파일에 '가격' 열을 넣거나 틀을 고치세요.")
+        with st.expander(f"명단 보기 ({len(people)}명)"):
+            st.dataframe([{"이름": p["title"], "이메일": p["email"], "가격": p["price"] or "",
+                           "상태": "보냄" if p in done else ""} for p in people], hide_index=True)
 
-names = {x["id"]: f"{x['title']} <{x['email']}>" for x in ok}
-picked = [] if not ok else st.multiselect("보낼 후보 (기본: 전부)", list(names), default=list(names)[:mail.MAX_PER_SEND],
-                        format_func=names.get, max_selections=mail.MAX_PER_SEND)
+names = {k: f"{n} <{e}>" for k, (n, e, _) in targets.items()}
+# 받는 사람 목록이 바뀌면(다른 파일, 보낸 뒤) 고른 목록도 새로: 앞에서부터 50명
+picked = [] if not targets else st.multiselect(
+    "보낼 사람 (기본: 앞에서부터 최대 50명)", list(names), default=list(names)[:mail.MAX_PER_SEND], format_func=names.get,
+    max_selections=mail.MAX_PER_SEND, key=f"pick_{src}_{hash(tuple(names))}")
+if len(targets) > mail.MAX_PER_SEND:
+    st.caption(f"한 번에 {mail.MAX_PER_SEND}명까지 보냅니다. 보낸 사람은 목록에서 빠지니, 발송 후 다시 눌러 다음 {mail.MAX_PER_SEND}명을 보내세요.")
 
 # 사진·명함: 틀의 {사진}·{사진N}·{명함} 자리에 보이게 넣는다(자리 없으면 맨 아래, PDF 명함은 첨부 파일). 이번 화면에서만 쓰고 저장하지 않는다(앱을 다시 열면 다시 올림)
 a1, a2 = st.columns(2)
@@ -74,9 +119,10 @@ if too_big:
 # 미리보기 = 셀러별 초안. 여기서 고친 내용이 그대로 나간다(틀을 바꾸면 다시 채워짐)
 msgs = []
 for i in picked:
-    subject, body = mail.render(mail.fields(ws[i]))
+    name, to, vals = targets[i]
+    subject, body = mail.render(vals)
     sig = hash((subject, body))                 # 틀이 바뀌면 고친 내용 대신 새로 채운 초안을 보여준다
-    with st.expander(f"미리보기·고치기 — {ws[i]['title']} <{ws[i]['email']}>"):
+    with st.expander(f"미리보기·고치기 — {name} <{to}>"):
         subject = st.text_input("제목", value=subject, key=f"subj_{i}_{sig}")
         body = st.text_area("본문 ({사진}·{사진1}·{명함}을 옮기면 이미지 자리가 바뀝니다)", value=body, height=360,
                             key=f"body_{i}_{sig}")
@@ -94,7 +140,7 @@ for i in picked:
             for n, _, mime, _ in files:
                 if not mime.startswith("image/"):
                     st.caption(f"📎 첨부 파일: {n}")
-    msgs.append((ws[i]["email"], subject, body))
+    msgs.append((to, subject, body))
 
 # 메일 서비스·SMTP·계정: 발송할 때마다 화면에서 입력. 세션·파일·.env·Secrets 어디에도 저장하지 않는다
 provider = st.radio("메일 서비스", list(mail.PROVIDERS), horizontal=True)
@@ -156,10 +202,13 @@ if send or test:
     if test:
         st.session_state.test_report = (user, errors[0])
         st.rerun()
-    today = date.today().isoformat()
-    for i, err in zip(picked, errors):
-        if err is None:
-            ws[i]["status"], ws[i]["status_date"] = "제안 발송", today
-    store.save(ws)
-    st.session_state.sent_report = [(ws[i]["title"], err) for i, err in zip(picked, errors)]
+    if src == FROM_WS:
+        today = date.today().isoformat()
+        for i, err in zip(picked, errors):
+            if err is None:
+                ws[i]["status"], ws[i]["status_date"] = "제안 발송", today
+        store.save(ws)
+    else:   # 명단 파일: 보낸 주소를 기억해 같은 파일을 다시 올려도 안 보낸다(이번 세션 동안)
+        sent_list.update(i for i, err in zip(picked, errors) if err is None)
+    st.session_state.sent_report = ([(targets[i][0], targets[i][1], err) for i, err in zip(picked, errors)], src == FROM_WS)
     st.rerun()

@@ -209,6 +209,14 @@ def test_mail():
     assert m.get_body(("plain",)).get_content() == "가\n나\n"
     page = m.get_body(("html",)).get_content()
     assert page.index("가") < page.index("cid:") < page.index("나")
+    # 명단 파일(다른 플랫폼 셀러): 열 이름으로 이름·가격, 숫자 가격은 원, 같은 주소·이메일 없는 줄은 뺀다
+    rows = mail.read_rows("명단.csv", "셀러 이름,연락처,가격,플랫폼\n그립맘,grip@x.com,300000,그립\n틱톡언니,tt@x.com,\"50만원\",틱톡\n"
+                                     "중복,GRIP@x.com,1,\n번호만,010-1234,,\n,nobody@y.co.kr,,\n".encode("cp949"))
+    assert mail.read_list(rows) == ([{"email": "grip@x.com", "title": "그립맘", "price": "30만원"},
+                                     {"email": "tt@x.com", "title": "틱톡언니", "price": "50만원"},
+                                     {"email": "nobody@y.co.kr", "title": "nobody", "price": None}], 1)
+    assert mail.read_list(mail.read_rows("a.txt", b"a@x.com\tA\nb@x.com\n")) == (
+        [{"email": "a@x.com", "title": "a", "price": None}, {"email": "b@x.com", "title": "b", "price": None}], 0)
     # 붙여넣은 앱 비밀번호: Gmail은 사이 공백 제거, 그 밖에는 앞뒤 공백만
     assert mail.clean_password(" abcd efgh ijkl mnop ", "smtp.gmail.com") == "abcdefghijklmnop"
     assert mail.clean_password(" a b ", "smtp.worksmobile.com") == "a b"

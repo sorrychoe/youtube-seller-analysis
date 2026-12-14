@@ -1,10 +1,9 @@
 """① 입력(검색 또는 셀러 목록 파일) + ② 랭킹 + ③-1 셀러 상세."""
-import re
 from datetime import date, datetime, timezone
 from io import BytesIO
 
 import streamlit as st
-from openpyxl import Workbook, load_workbook
+from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
 import mail
@@ -51,21 +50,7 @@ with st.container(border=True):
 
 def file_cells(f):
     """올린 파일 → 칸 글자들. 엑셀은 모든 시트의 모든 칸, CSV·텍스트는 줄·쉼표·탭으로 나눈 칸."""
-    data = f.getvalue()
-    if f.name.lower().endswith(".xlsx"):
-        try:
-            wb = load_workbook(BytesIO(data), read_only=True)
-        except Exception:
-            raise ValueError("엑셀 파일을 읽을 수 없습니다.")
-        cells = [c for sh in wb.worksheets for row in sh.iter_rows(values_only=True) for c in row if c]
-        wb.close()
-        return cells
-    for enc in ("utf-8-sig", "cp949"):   # 한글 엑셀에서 저장한 CSV는 cp949인 경우가 많다
-        try:
-            return re.split(r"[\r\n,\t]+", data.decode(enc))
-        except UnicodeDecodeError:
-            pass
-    raise ValueError("파일 글자 인코딩을 읽을 수 없습니다(UTF-8·CP949).")
+    return [c for r in mail.read_rows(f.name, f.getvalue()) for c in r if c]
 
 
 # 총점 가중치: 진행 관리에서 입력한 캠페인 결과로 보정한 값 (기본값으로 되돌렸으면 기본값)

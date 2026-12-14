@@ -3,7 +3,9 @@
 메일 서비스·SMTP 서버·계정(메일 주소·비밀번호)은 발송할 때 화면에서만 받는다. .env·Secrets·파일에 저장하지 않는다:
 저장해 두면 앱 주소를 아는 사람이 회사 메일 계정으로 메일을 보낼 수 있기 때문이다(2026-12-13 결정).
 """
+import csv
 import html
+import io
 import mimetypes
 import re
 import smtplib
@@ -11,6 +13,8 @@ import ssl
 import time
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
+
+from openpyxl import load_workbook
 
 import detect
 import youtube as Y
@@ -58,6 +62,63 @@ def render(values, tpl=None):
     text = FIELD_RE.sub(lambda m: m[0] if IMG_RE.fullmatch(m[0]) else str(values.get(m[1]) or f"[{m[1]}]"), tpl if tpl is not None else template())
     first, _, body = text.strip().partition("\n")
     return first.removeprefix("제목:").strip(), body.strip() + "\n"
+
+
+# 명단 파일(다른 플랫폼 셀러): 열 이름에 이 글자가 있으면 이름·가격 열로 본다
+NAME_HEADS = ("채널", "이름", "셀러", "닉네임", "업체", "상호", "name")
+PRICE_HEADS = ("가격", "단가", "금액", "price")
+
+
+def read_rows(name, data):
+    """엑셀·CSV·텍스트 파일 → 줄 목록(칸은 글자). 엑셀은 모든 시트, CSV는 쉼표(첫 줄에 탭이 있으면 탭)로 나눈다."""
+    if name.lower().endswith(".xlsx"):
+        try:
+            wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        except Exception:
+            raise ValueError("엑셀 파일을 읽을 수 없습니다.") from None
+        rows = [["" if c is None else str(c).strip() for c in r] for sh in wb.worksheets for r in sh.iter_rows(values_only=True)]
+        wb.close()
+        return rows
+    for enc in ("utf-8-sig", "cp949"):   # 한글 엑셀에서 저장한 CSV는 cp949인 경우가 많다
+        try:
+            text = data.decode(enc)
+            break
+        except UnicodeDecodeError:
+            pass
+    else:
+        raise ValueError("파일 글자 인코딩을 읽을 수 없습니다(UTF-8·CP949).")
+    sep = "\t" if "\t" in text.partition("\n")[0] else ","
+    return [[c.strip() for c in r] for r in csv.reader(io.StringIO(text), delimiter=sep)]
+
+
+def read_list(rows):
+    """명단 줄 목록 → ([{"email", "title", "price"}], 이메일 없는 줄 수).
+
+    줄마다 처음 나오는 이메일을 받는 주소로 쓴다(같은 주소는 한 번만). 첫 줄에 이메일이 없으면 열 이름 줄로 보고,
+    열 이름에 '이름·채널·셀러…'가 있는 열을 {채널명}, '가격·단가·금액'이 있는 열을 {가격}으로 쓴다.
+    이름이 없으면 이메일 @ 앞부분, 가격이 없으면 비워 둔다(메일에 [가격]으로 남음). 가격이 숫자면 '30만원'처럼 바꾼다.
+    """
+    rows = [r for r in rows if any(r)]
+    head = rows[0] if rows and not any(detect.EMAIL_RE.search(c) for c in rows[0]) else []
+
+    def col(keys):
+        return next((i for i, h in enumerate(head) if any(k in h.lower() for k in keys)), None)
+    ni, pi = col(NAME_HEADS), col(PRICE_HEADS)
+    out, seen, bad = [], set(), 0
+    for r in rows[1:] if head else rows:
+        m = next((m for c in r if (m := detect.EMAIL_RE.search(c))), None)
+        if not m or not valid(m[0].rstrip(".")):
+            bad += 1
+            continue
+        email = m[0].rstrip(".")
+        if email.lower() in seen:
+            continue
+        seen.add(email.lower())
+        cell = lambda i: r[i] if i is not None and i < len(r) else ""
+        price = cell(pi).replace(",", "")
+        price = won(float(price)) if re.fullmatch(r"\d+(\.\d+)?", price) else cell(pi)
+        out.append({"email": email, "title": cell(ni) or email.partition("@")[0], "price": price or None})
+    return out, bad
 
 
 def attachment(name, data, role="사진"):
