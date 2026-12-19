@@ -103,15 +103,30 @@ def test_metrics():
 def test_score_and_grade():
     big = seller("big", [vid(5 + i, 100000, 5000, 500, title="광고 협찬") for i in range(12)],
                  [vid(30, 300000, title="독도새우")] * 5)
+    big["mix"] = {"long": 20, "short": 5, "last": "2026-12-05"}   # 롱폼 주력, 최근 업로드
     small = seller("small", [vid(5 + i, 1000, 10, 1) for i in range(12)], [vid(30, 500, title="독도새우")])
     rows = S.rank([small, big], NOW)
     top, low = rows
     assert top["seller"]["id"] == "big" and top["rank"] == 1
     assert top["react"] == 100 and top["fit"] == 100 and top["buy"] == 100 and top["total"] == 100
-    assert top["grade"] == "S"
-    assert low["react"] == 0 and low["buy"] == 0 and low["grade"] == "C"
+    assert top["grade"] == "A", top["why"]
+    assert low["react"] == 0 and low["buy"] == 0 and low["grade"] == "C" and "최근 조회·참여 낮음" in low["why"]
     assert abs(low["fit"] - (0.4 * 20 + 0.6 * 25)) < 1e-9   # 관련 1개, 성과 0.5배
-    assert S.grade_of(75) == "S" and S.grade_of(74.9) == "A" and S.grade_of(45) == "B" and S.grade_of(10) == "C"
+
+    # 우선순위 기준(와이낫리테일 리스트업): A = 약점 없음, 약점 하나라도 있으면 B, 공백·낮은 조회·데이터 부족은 C
+    base = {"business": None, "days_since": 3, "react": 80, "n": 12, "hits": 2, "long_share": 0.8,
+            "spread": 0.5, "mcn": None}
+    g = lambda **k: S.grade_of({**base, **k})
+    assert g()[0] == "A"
+    assert g(long_share=0.2) == ("B", ["쇼츠 위주(링크 클릭 불가)"])
+    assert g(mcn="샌드박스네트워크")[0] == "B" and g(spread=0.1)[1] == ["조회 편차 큼"]
+    assert g(days_since=15)[1] == ["최근 10일 업로드 없음"] and g(react=40)[1] == ["조회·참여 중간"]
+    assert g(days_since=45)[0] == "C" and g(react=10)[0] == "C" and g(n=2)[0] == "C"
+    assert g(business="smartstore.naver.com")[0] == "X"
+    assert g(hits=0)[0] == "B" and S.grade_of({**base, "hits": 0}, keyword_used=False)[0] == "A"   # 올린 파일은 상품 연결 판단 안 함
+    assert g(long_share=None)[0] == "A"                       # 정보 없음(예전 결과)은 약점으로 안 봄
+    assert detect.own_business({"description": "주문은 스마트스토어에서 smartstore.naver.com/abc"})
+    assert not detect.own_business({"description": "쿠팡 파트너스 활동 link.coupang.com/a/x 수산시장 먹방"})
 
 
 def test_budget():
@@ -237,8 +252,20 @@ def test_mail():
     assert [(x["email"], x["title"], x["priority"], x["status"], x["row"]) for x in people] == [
         ("charm@gmail.com", "대평이", "A", "후보", 2), ("gongsam@gmail.com", "공삼", "C", "제외", 5)]
     assert no_email == ["바니", "홍시"] and "제외" not in mail.OPEN_STATUSES
-    sh2 = load_workbook(io.BytesIO(mail.mark_sent(data, [2]))).active
-    assert sh2["G2"].value == mail.SENT_STATUS and sh2["G3"].value == "후보" and sh2["C2"].hyperlink is not None
+    # 결과물: 같은 파일 + '대량 메일 발송' 열만 (진행 상태·링크·다른 시트 그대로)
+    out = mail.with_bulk_column("l.xlsx", data, {2: "발송 (2026-12-19)", 3: mail.NOT_SENT})
+    wb2 = load_workbook(io.BytesIO(out))
+    sh2 = wb2.worksheets[0]
+    col = sh2.max_column
+    assert sh2.cell(1, col).value == mail.BULK_HEAD and sh2.cell(2, col).value == "발송 (2026-12-19)"
+    assert sh2["G2"].value == wb.worksheets[0]["G2"].value and sh2["C2"].hyperlink is not None
+    assert wb2.sheetnames == wb.sheetnames
+    again, _ = mail.read_list(mail.read_rows("l.xlsx", out, first_sheet=True))   # 다시 올리면 결과 칸을 읽고, 이메일 열은 그대로
+    assert again[0]["bulk"].startswith("발송") and [x["email"] for x in again] == [x["email"] for x in people]
+    out2 = mail.with_bulk_column("l.xlsx", out, {3: "실패: 550"})                # 이미 있는 열을 고침(열이 늘지 않음)
+    assert load_workbook(io.BytesIO(out2)).worksheets[0].max_column == col
+    csv_out = mail.with_bulk_column("l.csv", "이름,이메일\n가,a@x.com\n".encode(), {2: "발송 (2026-12-19)"})
+    assert csv_out.decode("utf-8-sig") == "이름,이메일,대량 메일 발송\n가,a@x.com,발송 (2026-12-19)\n"
     # 붙여넣은 앱 비밀번호: Gmail은 사이 공백 제거, 그 밖에는 앞뒤 공백만
     assert mail.clean_password(" abcd efgh ijkl mnop ", "smtp.gmail.com") == "abcdefghijklmnop"
     assert mail.clean_password(" a b ", "smtp.worksmobile.com") == "a b"

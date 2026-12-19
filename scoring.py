@@ -10,12 +10,24 @@ W_REACT = {"views": 0.4, "vps": 0.3, "cpm": 0.3}       # 반응 = 평균 조회�
 FIT_COUNT_MAX, FIT_PERF_MAX = 5, 2.0                   # 적합도 만점 기준
 W_FIT_COUNT, W_FIT_PERF = 0.4, 0.6
 DEFAULT_WEIGHTS = {"react": 0.35, "fit": 0.35, "buy": 0.30}   # 총점 가중치 (§6 ③-4에서 보정)
-GRADE_CUTS = [(75, "S"), (60, "A"), (45, "B")]          # 총점 기준, 나머지 C
+# 우선순위 등급 (2026-12-19, 와이낫리테일 리스트업 '기준·메모' 시트 기준). 총점은 같은 등급 안의 순서에만 쓴다.
+#  A 1차 섭외: 최근 10일 업로드 + 조회·참여 상위권 + 상품과 연결(관련 영상) + 직링크 포맷(롱폼) 주력, 약점 없음
+#  B 2차 섭외: 상품과 맞지만 약점이 있음(쇼츠 위주·조회 편차·소속사 경유·최근 업로드 없음·조회 중간)
+#  C 보조·테스트: 업로드 공백·최근 조회 낮음·데이터 부족
+#  X 제외: 본인 사업체 의심(자기 상품을 파는 채널) — 첫 연락 때 확인
+RECENT_UPLOAD_DAYS = 10       # A: 이 기간 안에 업로드가 있어야
+STALE_DAYS = 30               # C: 이 기간 넘게 업로드가 없으면 '업로드 공백'
+TOP_PCT = 50                  # A: 반응(조회·참여) 백분위가 이 이상 = 상위권
+LOW_PCT = 25                  # C: 반응 백분위가 이 미만 = 최근 조회·참여 낮음
+LONG_SHARE_MIN = 0.5          # A: 최근 90일 업로드 중 롱폼 비율이 이 이상 = 직링크 포맷 주력 (쇼츠는 링크 클릭 불가)
+SPREAD_MIN = 0.2              # B: 최근 조회수 하위 25% ÷ 상위 25%가 이 미만 = 조회 편차 큼
+MIN_VIDEOS = 3                # C: 지표를 낼 최근 영상이 이보다 적으면 데이터 부족
+GRADE_ORDER = {"A": 0, "B": 1, "C": 2, "X": 3}
 WON_PER_VIEW = (5, 10)        # 예상 단가 = 평균 조회수 × 5~10원. 예산 계산은 상한
-SORTS = {"총점순": "total", "조회수순": "median_views", "댓글률순": "cpm"}
+SORTS = {"우선순위순": "rank", "조회수순": "median_views", "댓글률순": "cpm"}   # rank만 오름차순
 CALIB_MIN = 5                 # 결과 입력된 캠페인이 이보다 적으면 보정 안 함
 CALIB_PRIOR = 20              # 캠페인이 적을 때 기본값 쪽으로 당기는 세기 (§6 ③-4)
-GRADE_LABEL = {"S": "🟡 S", "A": "🟢 A", "B": "🔵 B", "C": "⚪ C"}
+GRADE_LABEL = {"A": "🟢 A", "B": "🔵 B", "C": "⚪ C", "X": "⛔ 제외"}
 
 
 def won(x):
@@ -40,6 +52,9 @@ def metrics(seller, now):
     comment_rate = sum(v["comments"] for v in cm) / cv if cv else 0
     like_rate = sum(v["likes"] for v in lk) / lv if lv else 0
     med = statistics.median(views)
+    q = statistics.quantiles(views, n=4) if len(views) >= 2 else [med, med, med]
+    mix = seller.get("mix") or {}           # 예전 검색 결과에는 없음 → 판단 안 함
+    last = max([mix.get("last") or ""] + [v["published"][:10] for v in seller["videos"]])
 
     base = statistics.median(v["views"] for v in eligible(seller["videos"], now) or vs)
     hits = seller["hits"]
@@ -72,6 +87,10 @@ def metrics(seller, now):
         "emails": detect.emails(descs),
         "mcn": detect.mcn(descs),
         "price": (med * WON_PER_VIEW[0], med * WON_PER_VIEW[1]),
+        "days_since": (now.date() - datetime.fromisoformat(last).date()).days if last else None,
+        "long_share": mix["long"] / (mix["long"] + mix["short"]) if mix.get("long", 0) + mix.get("short", 0) else None,
+        "spread": q[0] / q[2] if q[2] else 1.0,
+        "business": detect.own_business(seller),
     }
 
 
@@ -83,8 +102,33 @@ def percentiles(xs):
     return [(sum(y < x for y in xs) + (sum(y == x for y in xs) - 1) / 2) / (n - 1) * 100 for x in xs]
 
 
-def grade_of(total):
-    return next((g for cut, g in GRADE_CUTS if total >= cut), "C")
+def grade_of(r, keyword_used=True):
+    """지표 한 줄(react 포함) → (등급, 이유 목록). 위의 우선순위 기준."""
+    if r["business"]:
+        return "X", [f"본인 사업체 의심(설명에 '{r['business']}')"]
+    low = []
+    if r["days_since"] is not None and r["days_since"] > STALE_DAYS:
+        low.append(f"업로드 공백 {r['days_since']}일")
+    if r["react"] < LOW_PCT:
+        low.append("최근 조회·참여 낮음")
+    if r["n"] < MIN_VIDEOS:
+        low.append(f"데이터 부족(영상 {r['n']}개)")
+    if low:
+        return "C", low
+    weak = []
+    if r["days_since"] is None or r["days_since"] > RECENT_UPLOAD_DAYS:
+        weak.append(f"최근 {RECENT_UPLOAD_DAYS}일 업로드 없음")
+    if r["react"] < TOP_PCT:
+        weak.append("조회·참여 중간")
+    if keyword_used and not r["hits"]:
+        weak.append("관련 영상 없음")
+    if r["long_share"] is not None and r["long_share"] < LONG_SHARE_MIN:
+        weak.append("쇼츠 위주(링크 클릭 불가)")
+    if r["spread"] < SPREAD_MIN:
+        weak.append("조회 편차 큼")
+    if r["mcn"]:
+        weak.append(f"소속사 경유({r['mcn']})")
+    return ("B", weak) if weak else ("A", ["최근 업로드·조회 상위·롱폼 주력"])
 
 
 def score(rows, weights=DEFAULT_WEIGHTS):
@@ -104,14 +148,16 @@ def score(rows, weights=DEFAULT_WEIGHTS):
         # 댓글을 확인하지 않은 채널은 광고·판매 이력만으로 (§5.2)
         r["buy"] = ad if id(r) not in pcr else 0.5 * ad + 0.5 * pcr[id(r)]
         r["total"] = weights["react"] * r["react"] + weights["fit"] * r["fit"] + weights["buy"] * r["buy"]
-        r["grade"] = grade_of(r["total"])
+    keyword_used = any(r["hits"] for r in rows)   # 키워드 없이 분석(올린 파일)하면 상품 연결은 판단 안 함
+    for r in rows:
+        r["grade"], r["why"] = grade_of(r, keyword_used)
     return rows
 
 
 def rank(sellers, now, weights=DEFAULT_WEIGHTS):
     rows = [m for s in sellers if (m := metrics(s, now))]
     score(rows, weights)
-    rows.sort(key=lambda r: -r["total"])
+    rows.sort(key=lambda r: (GRADE_ORDER[r["grade"]], -r["total"]))   # 등급 먼저, 같은 등급은 총점순
     for i, r in enumerate(rows, 1):
         r["rank"] = i
     return rows

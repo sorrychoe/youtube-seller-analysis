@@ -72,7 +72,8 @@ STATUS_HEADS = ("상태", "status")
 PRIORITY_HEADS = ("우선순위",)
 PLATFORM_HEADS = ("플랫폼", "platform")
 OPEN_STATUSES = ("", "후보", "미연락")      # 진행 상태 열이 있으면 이 상태인 줄에만 보낸다(이미 연락·제외한 사람 빼기)
-SENT_STATUS = "메일·DM 발송"                # 보낸 뒤 명단 파일의 진행 상태에 적는 값
+BULK_HEAD = "대량 메일 발송"                # 결과 파일에 덧붙이는 열(2026-12-19). 다른 열은 건드리지 않는다
+NOT_SENT = "미발송"
 
 
 def read_rows(name, data, first_sheet=False, links=False):
@@ -108,17 +109,20 @@ def _head_col(head, keys):
 
 
 def read_list(rows):
-    """명단 줄 목록 → (보낼 사람 [{"email", "title", "price", "row", "status", "priority", "platform"}], 이메일 없는 사람 이름들).
+    """명단 줄 목록 → (보낼 사람 [{"email", "title", "price", "row", "status", "priority", "platform", "bulk"}],
+    이메일 없는 사람 이름들). bulk = 이전에 받은 결과 파일의 '대량 메일 발송' 칸.
 
     첫 줄에 이메일이 없으면 열 이름 줄로 보고 열 이름으로 이름({채널명})·가격({가격})·이메일·진행 상태·우선순위·플랫폼 열을 찾는다.
     이메일은 이메일 열에서 먼저, 없으면 줄 전체에서 처음 나오는 것('a@x.com / @인스타' → a@x.com). 같은 주소는 첫 줄만.
     이메일이 없는 줄(인스타 DM·쪽지 등)은 이름만 따로 돌려준다. 이름이 없으면 이메일 @ 앞부분, 가격이 숫자면 '30만원'처럼.
-    row = 엑셀 행 번호(보낸 뒤 진행 상태를 적을 때 씀).
+    row = 엑셀 행 번호(결과 파일에 발송 여부를 적을 때 씀).
     """
     first = next((n for n, r in enumerate(rows) if any(r)), None)
     if first is None:
         return [], []
     head = rows[first] if not any(detect.EMAIL_RE.search(c) for c in rows[first]) else []
+    bi = head.index(BULK_HEAD) if BULK_HEAD in head else None
+    head = ["" if n == bi else h for n, h in enumerate(head)]   # '대량 메일 발송'을 이메일 열('메일')로 잘못 잡지 않게
     ni, pi, ei, si, ri, fi = (_head_col(head, k) for k in
                               (NAME_HEADS, PRICE_HEADS, EMAIL_HEADS, STATUS_HEADS, PRIORITY_HEADS, PLATFORM_HEADS))
     out, seen, no_email = [], set(), []
@@ -138,24 +142,44 @@ def read_list(rows):
         price = cell(pi).replace(",", "")
         price = won(float(price)) if re.fullmatch(r"\d+(\.\d+)?", price) else cell(pi)
         out.append({"email": email, "title": cell(ni) or email.partition("@")[0], "price": price or None, "row": n,
-                    "status": cell(si), "priority": cell(ri), "platform": cell(fi)})
+                    "status": cell(si), "priority": cell(ri), "platform": cell(fi), "bulk": cell(bi)})
     return out, no_email
 
 
-def mark_sent(data, rows, status=SENT_STATUS):
-    """명단 엑셀의 첫 시트에서 그 행들의 진행 상태 칸을 status로 바꾼 파일(bytes). 진행 상태 열이 없으면 None.
+def with_bulk_column(name, data, results):
+    """올린 명단 파일 + '대량 메일 발송' 열 → 같은 형식의 파일(bytes). results = {행 번호: 적을 값}.
 
-    서식·드롭다운·링크는 그대로 두고 그 칸만 바꾼다."""
-    wb = load_workbook(io.BytesIO(data))
-    sh = wb.worksheets[0]
-    col = _head_col([str(c.value or "") for c in sh[1]], STATUS_HEADS)
-    if col is None:
-        return None
-    for n in rows:
-        sh.cell(n, col + 1).value = status
-    buf = io.BytesIO()
-    wb.save(buf)
-    return buf.getvalue()
+    엑셀은 첫 시트 맨 오른쪽에 열을 덧붙인다(이미 있으면 그 열을 고침). 서식·드롭다운·링크·다른 시트·다른 열은 그대로.
+    CSV·텍스트는 같은 구분자로 열을 덧붙여 UTF-8(엑셀에서 열리게 BOM)로 돌려준다. 행 번호에 없는 줄은 그대로 둔다."""
+    if name.lower().endswith(".xlsx"):
+        wb = load_workbook(io.BytesIO(data))
+        sh = wb.worksheets[0]
+        top = next((r for r in range(1, sh.max_row + 1) if any(c.value not in (None, "") for c in sh[r])), 1)
+        head = [str(c.value or "").strip() for c in sh[top]]
+        col = head.index(BULK_HEAD) + 1 if BULK_HEAD in head else sh.max_column + 1
+        if not any(detect.EMAIL_RE.search(h) for h in head):   # 첫 줄이 열 이름 줄일 때만 열 이름을 쓴다
+            sh.cell(top, col).value = BULK_HEAD
+            if col > 1 and sh.cell(top, col - 1).has_style:
+                sh.cell(top, col)._style = sh.cell(top, col - 1)._style   # 옆 열 이름 칸 모양 그대로
+        for n, v in results.items():
+            sh.cell(n, col).value = v
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+    rows = read_rows(name, data)
+    top = next((n for n, r in enumerate(rows) if any(r)), 0)
+    if rows and not any(detect.EMAIL_RE.search(c) for c in rows[top]):
+        results = {top + 1: BULK_HEAD, **results}
+    width = max(map(len, rows), default=0)
+    bi = rows[top].index(BULK_HEAD) if rows and BULK_HEAD in rows[top] else width
+    for n, r in enumerate(rows, 1):
+        r += [""] * (max(width, bi + 1) - len(r))
+        if n in results:
+            r[bi] = results[n]
+    buf = io.StringIO()
+    csv.writer(buf, delimiter="\t" if "\t" in data.decode("utf-8-sig", "replace").partition("\n")[0] else ",",
+               lineterminator="\n").writerows(rows)
+    return buf.getvalue().encode("utf-8-sig")
 
 
 def attachment(name, data, role="사진"):

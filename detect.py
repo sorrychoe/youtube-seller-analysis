@@ -60,6 +60,19 @@ def mcn(texts):
     return next((name for k, name in MCN_NAMES.items() if k in t), None)
 
 
+# 본인 사업체 (추정, 우선순위 '제외'). 남의 상품을 소개·판매하는 셀러만 섭외한다(리스트업 기준).
+# 채널 설명에 자기 스토어 링크나 운영 표시가 있으면 의심. 쿠팡 파트너스(link.coupang.com) 같은 제휴 링크는 아니다.
+OWN_SHOP_DOMAINS = ["smartstore.naver.com", "brand.naver.com", "cafe24", "imweb.me", "sixshop"]
+OWN_BIZ_WORDS = ["자사몰", "쇼핑몰운영", "직영", "직접생산", "직접재배", "농원", "본점", "매장운영", "식당운영",
+                 "판매중", "구매는", "주문은", "스토어바로가기"]
+
+
+def own_business(channel):
+    """채널 설명에서 본인 사업체 표시(스토어 링크·운영 단어). 걸린 것 또는 None."""
+    t = _flat(channel.get("description", ""))
+    return next((w for w in OWN_SHOP_DOMAINS + OWN_BIZ_WORDS if w in t), None)
+
+
 # 언론사·방송사 (추정). 라이브 검색에 뉴스 생중계가 많이 섞이기 때문에 뺀다. 셋 중 하나면 언론사로 본다:
 # ① 채널 이름에 NEWS_NAME_WORDS ② 채널 설명에 NEWS_DESC_WORDS ③ 최근 영상 절반 이상이 '뉴스/정치' 카테고리(25)
 # '방송'만으로는 안 본다: "OO 방송"이라는 개인 라이브 채널이 많다.

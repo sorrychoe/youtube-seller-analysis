@@ -157,6 +157,32 @@ def live_info(key, cid, now):
     return v
 
 
+MIX_DAYS = 90                 # 롱폼·쇼츠 비율을 볼 기간 (직링크 포맷 판단, 우선순위 A)
+
+
+def upload_mix(key, cid, now):
+    """형식과 상관없는 업로드 현황 → {"long": 최근 90일 롱폼 수, "short": 쇼츠 수, "last": 마지막 업로드 날짜}.
+
+    UULF·UUSH 재생목록(비공식) 최근 50개씩 = 2 유닛, 24시간 캐시. 검색 형식이 쇼츠여도 롱폼 주력인지 알려고 쓴다.
+    """
+    p = CACHE_DIR / f"mx_{cid}.json"
+    if (v := _read(p, now)) is not None:
+        return v
+    cut = (now - timedelta(days=MIX_DAYS)).isoformat()[:10]
+    out, last = {}, []
+    for k, pre in (("long", "UULF"), ("short", "UUSH")):
+        try:
+            r = api(key, "playlistItems", part="contentDetails", playlistId=pre + cid[2:], maxResults=50)
+            dates = [it["contentDetails"].get("videoPublishedAt", "")[:10] for it in r.get("items", [])]
+        except ApiError:      # 그 형식 영상이 한 번도 없으면 재생목록이 없다(404)
+            dates = []
+        out[k] = sum(d >= cut for d in dates)
+        last += [d for d in dates if d]
+    v = {**out, "last": max(last) if last else None}
+    _write(p, now, v)
+    return v
+
+
 def fetch_channels(key, ids):
     out = {}
     for i in range(0, len(ids), 50):
@@ -388,7 +414,8 @@ def _build(key, hits_by_ch, keyword, fmt, since, now, log, progress,
             not_commerce.append(ch["title"])
             continue
         sellers.append({**ch, "hits": hits_by_ch[cid] + recent_hits,
-                        "live": live_info(key, cid, now)})   # 라이브 영상 유무 (§3 라이브 필터)
+                        "live": live_info(key, cid, now),     # 라이브 영상 유무 (§3 라이브 필터)
+                        "mix": upload_mix(key, cid, now)})    # 롱폼·쇼츠 비율, 마지막 업로드 (우선순위 등급)
     if not_commerce:
         log(f"라이브에서 판매하지 않는 채널 {len(not_commerce)}개 제외(라이브커머스 셀러만): "
             + ", ".join(not_commerce[:10]) + (" 외" if len(not_commerce) > 10 else ""))

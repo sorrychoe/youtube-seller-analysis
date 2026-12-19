@@ -15,7 +15,7 @@ from scoring import GRADE_LABEL, won
 MIN_SUBS_FLOOR = 10_000                 # 최소 구독자 입력 하한
 DEFAULT_SUBS = (30_000, 500_000)       # 구독자 범위 기본값 (2026-12-13: 10만~100만 → 3만~50만)
 PERIODS = {"1개월": 30, "3개월": 90, "6개월": 180, "1년": 365}
-GRADE_FILL = {"S": "FFD966", "A": "A9D08E", "B": "9BC2E6", "C": "D9D9D9"}
+GRADE_FILL = {"A": "A9D08E", "B": "9BC2E6", "C": "D9D9D9", "X": "F4B084"}
 
 st.title("셀러 찾기")
 ws = st.session_state.ws
@@ -140,7 +140,7 @@ def has_live(r):
 
 
 view = sorted([r for r in rows if r["grade"] in grades and (live_f is None or has_live(r) == live_f)],
-              key=lambda r: -r[S.SORTS[sort]])
+              key=lambda r: r["rank"] if S.SORTS[sort] == "rank" else -r[S.SORTS[sort]])
 count, used, views = S.apply_budget(view, res["budget"])
 
 if res["budget"]:
@@ -154,6 +154,7 @@ st.caption(f"{who} {len(view)}명 · {sort} · 광고·판매 이력과 예상 �
 table = [{
     "순위": r["rank"],
     "등급": GRADE_LABEL[r["grade"]],
+    "등급 이유": " · ".join(r["why"]),
     "총점": r["total"],
     "프로필": r["seller"]["thumb"],
     "채널": r["seller"]["title"],
@@ -177,7 +178,10 @@ if table:
     st.caption("왼쪽 칸을 눌러 셀러를 고르세요(여러 명 가능). 고른 셀러는 아래에서 후보함에 담고 상세를 볼 수 있습니다.")
     event = st.dataframe(table, hide_index=True, width="stretch", key="ranking",
                          on_select="rerun", selection_mode="multi-row", column_config={
-        "총점": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.0f"),
+        "총점": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.0f",
+                                                help="같은 등급 안의 순서. 반응·적합도·구매신호"),
+        "등급": st.column_config.TextColumn(help="A 1차 섭외 · B 약점 있음(2차) · C 보조·테스트 · 제외 본인 사업체 의심. "
+                                                  "기준: 최근 10일 업로드, 조회·참여 상위권, 상품 관련 영상, 롱폼 주력(직링크)"),
         "프로필": st.column_config.ImageColumn(width="small"),
         "링크": st.column_config.LinkColumn(display_text="열기"),
         "구독자": num(format="localized"),
@@ -196,21 +200,21 @@ def ranking_xlsx(view):
     wb = Workbook()
     ws = wb.active
     ws.title = "셀러 랭킹"
-    ws.append(["순위", "등급", "총점", "채널", "구독자", "평균 조회수", "조회수/구독자", "1만 회당 댓글",
+    ws.append(["순위", "등급", "등급 이유", "총점", "채널", "구독자", "평균 조회수", "조회수/구독자", "1만 회당 댓글",
                "관련 영상 수", "광고·판매 영상 수", "구매 의향 댓글 비율", "예상 단가 하한", "예상 단가 상한",
                "이메일", "소속사(추정)", "예산 내", "채널 링크"])
     for cell in ws[1]:
         cell.font = Font(bold=True)
     for r in view:
         link = f"https://www.youtube.com/channel/{r['seller']['id']}"
-        ws.append([r["rank"], r["grade"], round(r["total"], 1), r["seller"]["title"], r["seller"]["subs"],
+        ws.append([r["rank"], r["grade"], " · ".join(r["why"]), round(r["total"], 1), r["seller"]["title"], r["seller"]["subs"],
                    r["median_views"], r["vps"], round(r["cpm"], 1), r["hits"], len(r["ads"]),
                    r["comment_rate"], r["price"][0], r["price"][1], ", ".join(r["emails"]), r["mcn"] or "",
                    "O" if r["in_budget"] else "", link])
         row = ws.max_row
         ws.cell(row, 2).fill = PatternFill("solid", fgColor=GRADE_FILL[r["grade"]])
-        ws.cell(row, 17).hyperlink = link
-        for col, f in [(5, "#,##0"), (6, "#,##0"), (7, "0.0%"), (11, "0.0%"), (12, "#,##0"), (13, "#,##0")]:
+        ws.cell(row, 18).hyperlink = link
+        for col, f in [(6, "#,##0"), (7, "#,##0"), (8, "0.0%"), (12, "0.0%"), (13, "#,##0"), (14, "#,##0")]:
             ws.cell(row, col).number_format = f
     ws.freeze_panes = "A2"
     for col, w in zip("ABCDEFGHIJKLMNOPQ", [6, 6, 7, 28, 12, 12, 12, 12, 12, 14, 14, 14, 14, 28, 16, 8, 45]):
@@ -258,6 +262,7 @@ if r:
     if sl["thumb"]:
         head[0].image(sl["thumb"], width=72)
     head[1].subheader(f"{sl['title']}  ·  {GRADE_LABEL[r['grade']]}  ·  총점 {r['total']:.0f}")
+    head[1].caption("등급 이유: " + " · ".join(r["why"]))
     head[1].caption(f"구독자 {sl['subs']:,}명 · 평균 조회수 {r['median_views']:,.0f}회 · "
                     f"예상 단가 {won(r['price'][0])} ~ {won(r['price'][1])} (추정)")
 
