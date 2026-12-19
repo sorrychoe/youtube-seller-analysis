@@ -86,7 +86,8 @@ else:
             st.error(str(e))
             people, no_email = [], []
         # 발송 여부: 이번 세션 결과 → 예전 결과 파일의 칸 → 미발송. '발송'으로 시작하면 보낸 사람(다시 안 보냄)
-        result = {x["row"]: sent_list.get(x["email"].lower()) or x["bulk"] or mail.NOT_SENT for x in people}   # 거르기 전 전원(결과 파일용)
+        result = {n: sent_list.get(x["email"].lower()) or x["bulk"] or mail.NOT_SENT
+                  for x in people for n in [x["row"], *x["same_rows"]]}   # 거르기 전 전원 + 같은 주소의 다른 줄(결과 파일용)
         # 우선순위·플랫폼 열이 있으면 골라서 보낼 수 있게 (예: 1차 섭외 = 우선순위 A)
         f1, f2 = st.columns(2)
         for col, key, label in ((f1, "priority", "우선순위"), (f2, "platform", "플랫폼")):

@@ -125,7 +125,7 @@ def read_list(rows):
     head = ["" if n == bi else h for n, h in enumerate(head)]   # '대량 메일 발송'을 이메일 열('메일')로 잘못 잡지 않게
     ni, pi, ei, si, ri, fi = (_head_col(head, k) for k in
                               (NAME_HEADS, PRICE_HEADS, EMAIL_HEADS, STATUS_HEADS, PRIORITY_HEADS, PLATFORM_HEADS))
-    out, seen, no_email = [], set(), []
+    out, seen, no_email = [], {}, []
     for n, r in enumerate(rows[first + 1 if head else first:], first + 2 if head else first + 1):
         if not any(r):
             continue
@@ -136,13 +136,14 @@ def read_list(rows):
             if ni is None or cell(ni):   # 이름 열이 비어 있는 줄(표 아래 메모 등)은 셀러가 아니다
                 no_email.append(cell(ni) or next(c for c in r if c))
             continue
-        if email.lower() in seen:
+        if email.lower() in seen:   # 같은 사람의 다른 플랫폼 줄: 메일은 한 번, 결과 칸은 그 줄에도 적는다
+            seen[email.lower()]["same_rows"].append(n)
             continue
-        seen.add(email.lower())
         price = cell(pi).replace(",", "")
         price = won(float(price)) if re.fullmatch(r"\d+(\.\d+)?", price) else cell(pi)
         out.append({"email": email, "title": cell(ni) or email.partition("@")[0], "price": price or None, "row": n,
-                    "status": cell(si), "priority": cell(ri), "platform": cell(fi), "bulk": cell(bi)})
+                    "status": cell(si), "priority": cell(ri), "platform": cell(fi), "bulk": cell(bi), "same_rows": []})
+        seen[email.lower()] = out[-1]
     return out, no_email
 
 
