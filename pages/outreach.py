@@ -19,9 +19,10 @@ if test_report := st.session_state.pop("test_report", None):
     else:
         st.success(f"테스트 메일을 {to}(으)로 보냈습니다. 받은메일함(없으면 스팸함)을 확인하세요. 후보 상태는 그대로입니다.")
 if report := st.session_state.pop("sent_report", None):
-    rows, from_ws = report                       # rows = [(이름, 이메일, 오류 또는 None)]
+    rows, from_ws, sent_lines = report           # rows = [(이름, 이메일, 오류 또는 None)], sent_lines = 보낸 줄 수(명단 파일)
     sent = [r for r in rows if r[2] is None]
-    st.success(f"{len(sent)}명에게 보냈습니다. " + ("상태를 '제안 발송'으로 바꿨습니다." if from_ws else
+    st.success((f"{len(sent)}명에게 보냈습니다. " if from_ws else
+                f"{sent_lines}줄에 보냈습니다(메일 {len(sent)}통). ") + ("상태를 '제안 발송'으로 바꿨습니다." if from_ws else
                "아래 '대량 메일 발송 여부를 넣은 명단 받기'로 올린 파일에 결과 열을 붙여 받으세요. "
                "그 파일을 다시 올리면 보낸 사람은 빠집니다."))
     for name, to, e in rows:
@@ -68,13 +69,15 @@ if src == FROM_WS:
         st.info("보낼 후보가 없습니다. '셀러 찾기'에서 후보를 담고, '진행 관리'에서 이메일을 확인하세요. "
                 "아래 `나에게 테스트 발송`으로 메일 설정은 미리 확인할 수 있습니다.")
     targets = {x["id"]: (x["title"], x["email"], mail.fields(x)) for x in ok}
+    lines = {}
 else:
     # 명단 파일: 줄마다 이메일 하나. 후보함에는 넣지 않는다. 결과는 올린 파일에 '대량 메일 발송' 열만 붙여 돌려준다
     up = st.file_uploader("셀러 명단 (엑셀·CSV·텍스트)", type=["xlsx", "csv", "txt"],
                           help="줄마다 이메일 하나(엑셀은 첫 시트). 열 이름에 '이름'(채널·셀러·닉네임)·'가격'(단가·금액)이 있으면 "
                                "{채널명}·{가격}에 씁니다. '진행 상태' 열이 있으면 '후보'인 사람에게만, '우선순위'·'플랫폼' "
                                "열이 있으면 골라서 보낼 수 있습니다. 열 순서는 상관없습니다.")
-    sent_list = st.session_state.setdefault("list_sent", {})   # 이메일(소문자) → '발송 날짜' 또는 '실패: 사유' (이번 세션)
+    sent_list = st.session_state.setdefault("list_sent", {})
+    lines = {}   # 받는 주소 → 명단의 줄 수 (같은 사람의 다른 플랫폼 줄 포함). 화면의 숫자는 줄 기준(2026-12-19)   # 이메일(소문자) → '발송 날짜' 또는 '실패: 사유' (이번 세션)
     targets = {}
     if not up:
         st.info("명단 파일을 올리세요. 예) 첫 줄에 `이름 | 이메일 | 가격`, 다음 줄부터 셀러 한 명씩. "
@@ -99,20 +102,21 @@ else:
         closed = [x for x in people if x["status"] not in mail.OPEN_STATUSES and x not in done]
         targets = {x["email"].lower(): (x["title"], x["email"], {"채널명": x["title"], "가격": x["price"]})
                    for x in people if x not in done and x not in closed}
-        n_rows = sum(1 + len(x["same_rows"]) for x in people)
-        merged = n_rows - len(people)
-        st.markdown(f"**명단** — 이메일 있는 줄 {n_rows}개"
-                    + (f" = {len(people)}명 (같은 이메일 {merged}줄은 같은 사람의 다른 플랫폼 계정이라 메일 한 통으로 묶음)"
-                       if merged else "")
-                    + f" · 보낼 {len(targets)}명"
-                    + (f" · 이미 보낸 {len(done)}명 제외" if done else "")
-                    + (f" · 진행 상태가 '후보'가 아닌 {len(closed)}명 제외" if closed else ""))
+        lines = {x["email"].lower(): 1 + len(x["same_rows"]) for x in people}
+        nl = lambda xs: sum(1 + len(x["same_rows"]) for x in xs)
+        n_rows, merged = nl(people), nl(people) - len(people)
+        st.markdown(f"**명단** — 이메일 있는 셀러 {n_rows}줄 · 보낼 {sum(lines[k] for k in targets)}줄"
+                    + (f" · 이미 보낸 {nl(done)}줄 제외" if done else "")
+                    + (f" · 진행 상태가 '후보'가 아닌 {nl(closed)}줄 제외" if closed else ""))
+        if merged:
+            st.caption(f"메일은 {len(people)}통입니다: 같은 이메일을 쓰는 {merged}줄은 같은 사람의 다른 플랫폼 계정이라 "
+                       "한 통으로 보내고, 결과는 그 줄마다 적습니다.")
         if no_email:
-            with st.expander(f"이메일이 없어 뺀 셀러 {len(no_email)}명 — 인스타 DM·쪽지 등으로 따로 연락"):
+            with st.expander(f"이메일이 없어 뺀 셀러 {len(no_email)}줄 — 인스타 DM·쪽지 등으로 따로 연락"):
                 st.write(", ".join(no_email))
         if people and all(x["price"] is None for x in people) and "{가격}" in mail.template():
             st.warning("명단에 가격 열이 없어 메일의 {가격} 자리가 [가격]으로 남습니다. 파일에 '가격' 열을 넣거나 틀에서 {가격}을 지우세요.")
-        with st.expander(f"명단 보기 (이메일 있는 줄 {n_rows}개, 받는 사람 {len(people)}명)"):
+        with st.expander(f"명단 보기 ({n_rows}줄)"):
             st.dataframe([{"행": o["row"], "이름": o["title"] or x["title"], "플랫폼": o["platform"], "우선순위": o["priority"],
                            "이메일": x["email"], "묶음": "" if o is x else f"{x['row']}행과 같은 메일 (한 통)",
                            "가격": x["price"] or "", "진행 상태": x["status"], mail.BULK_HEAD: result[o["row"]]}
@@ -120,19 +124,22 @@ else:
         # 결과물 = 올린 파일 그대로 + '대량 메일 발송' 열 (우선순위·플랫폼으로 거른 사람만 적는다)
         if people:
             xlsx = up.name.lower().endswith(".xlsx")
-            st.download_button(f"대량 메일 발송 여부를 넣은 명단 받기 (보냄 {len(done)}명)",
+            st.download_button(f"대량 메일 발송 여부를 넣은 명단 받기 (보냄 {nl(done)}줄)",
                                mail.with_bulk_column(up.name, up.getvalue(), result), up.name,
                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if xlsx else "text/csv",
                                help=f"올린 파일과 같은 파일에 '{mail.BULK_HEAD}' 열만 덧붙입니다(다른 열·서식은 그대로). "
                                     "값: 발송 (날짜) / 실패: 사유 / 미발송. 이 파일을 다음에 올리면 보낸 사람은 빠집니다.")
 
-names = {k: f"{n} <{e}>" for k, (n, e, _) in targets.items()}
+names = {k: f"{n} <{e}>" + (f" · {lines[k]}줄 묶음" if lines.get(k, 1) > 1 else "") for k, (n, e, _) in targets.items()}
 # 받는 사람 목록이 바뀌면(다른 파일, 보낸 뒤) 고른 목록도 새로: 앞에서부터 50명
 picked = [] if not targets else st.multiselect(
-    "보낼 사람 (기본: 앞에서부터 최대 50명)", list(names), default=list(names)[:mail.MAX_PER_SEND], format_func=names.get,
+    "보낼 셀러 (기본: 앞에서부터 메일 최대 50통)", list(names), default=list(names)[:mail.MAX_PER_SEND], format_func=names.get,
     max_selections=mail.MAX_PER_SEND, key=f"pick_{src}_{hash(tuple(names))}")
 if len(targets) > mail.MAX_PER_SEND:
-    st.caption(f"한 번에 {mail.MAX_PER_SEND}명까지 보냅니다. 보낸 사람은 목록에서 빠지니, 발송 후 다시 눌러 다음 {mail.MAX_PER_SEND}명을 보내세요.")
+    st.caption(f"한 번에 메일 {mail.MAX_PER_SEND}통까지 보냅니다. 보낸 셀러는 목록에서 빠지니, 발송 후 다시 눌러 다음 {mail.MAX_PER_SEND}통을 보내세요.")
+picked_lines = sum(lines.get(k, 1) for k in picked)
+who = (f"{len(picked)}명" if src == FROM_WS else
+       f"{picked_lines}줄" + (f"(메일 {len(picked)}통)" if picked_lines != len(picked) else ""))
 
 # 사진·명함: 틀의 {사진}·{사진N}·{명함} 자리에 보이게 넣는다(자리 없으면 맨 아래, PDF 명함은 첨부 파일).
 # 파일(PDF·PPT 등 제안서): 본문에 넣지 않고 첨부 파일로. 이번 화면에서만 쓰고 저장하지 않는다(앱을 다시 열면 다시 올림)
@@ -191,11 +198,11 @@ with st.form("send_form", clear_on_submit=True):
     f1, f2 = st.columns(2)
     user = f1.text_input("보내는 메일 주소", placeholder="name@회사도메인")
     password = f2.text_input("비밀번호", type="password", key="send_pw", help=pw_help + ". 저장하지 않습니다.")
-    agree = st.checkbox(f"미리보기를 확인했고, {len(picked)}명에게 보내겠습니다.")
+    agree = st.checkbox(f"미리보기를 확인했고, {who}에게 보내겠습니다.")
     st.caption("받는 사람끼리 주소가 보이지 않도록 한 명씩 따로 보냅니다. 보낸 메일은 그 계정의 보낸메일함에 남습니다. "
                "SMTP·메일 주소·비밀번호는 이번 발송에만 쓰고 저장하지 않습니다.")
     b1, b2 = st.columns([1, 3])
-    send = b1.form_submit_button(f"{len(picked)}명에게 발송", type="primary", disabled=not picked or too_big)
+    send = b1.form_submit_button(f"{who}에게 발송", type="primary", disabled=not picked or too_big)
     test = b2.form_submit_button("나에게 테스트 발송", disabled=too_big,
                                  help="보내는 메일 주소로 제안 메일 1통을 보내 설정·내용을 확인합니다. 후보 상태는 바뀌지 않습니다.")
 if send or test:
@@ -246,5 +253,6 @@ if send or test:
     else:   # 명단 파일: 결과를 기억해 결과 파일의 '대량 메일 발송' 열에 적고, 보낸 사람은 다시 안 보낸다
         today = date.today().isoformat()
         sent_list.update({i: f"발송 ({today})" if err is None else f"실패: {err}" for i, err in zip(picked, errors)})
-    st.session_state.sent_report = ([(targets[i][0], targets[i][1], err) for i, err in zip(picked, errors)], src == FROM_WS)
+    st.session_state.sent_report = ([(targets[i][0], targets[i][1], err) for i, err in zip(picked, errors)], src == FROM_WS,
+                                     sum(lines.get(i, 1) for i, err in zip(picked, errors) if err is None))
     st.rerun()
