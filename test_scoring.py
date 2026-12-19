@@ -209,14 +209,36 @@ def test_mail():
     assert m.get_body(("plain",)).get_content() == "가\n나\n"
     page = m.get_body(("html",)).get_content()
     assert page.index("가") < page.index("cid:") < page.index("나")
-    # 명단 파일(다른 플랫폼 셀러): 열 이름으로 이름·가격, 숫자 가격은 원, 같은 주소·이메일 없는 줄은 뺀다
+    # 명단 파일(다른 플랫폼 셀러): 열 이름으로 이름·가격, 숫자 가격은 원, 같은 주소는 한 번, 이메일 없는 줄은 이름만 따로
     rows = mail.read_rows("명단.csv", "셀러 이름,연락처,가격,플랫폼\n그립맘,grip@x.com,300000,그립\n틱톡언니,tt@x.com,\"50만원\",틱톡\n"
                                      "중복,GRIP@x.com,1,\n번호만,010-1234,,\n,nobody@y.co.kr,,\n".encode("cp949"))
-    assert mail.read_list(rows) == ([{"email": "grip@x.com", "title": "그립맘", "price": "30만원"},
-                                     {"email": "tt@x.com", "title": "틱톡언니", "price": "50만원"},
-                                     {"email": "nobody@y.co.kr", "title": "nobody", "price": None}], 1)
-    assert mail.read_list(mail.read_rows("a.txt", b"a@x.com\tA\nb@x.com\n")) == (
-        [{"email": "a@x.com", "title": "a", "price": None}, {"email": "b@x.com", "title": "b", "price": None}], 0)
+    people, no_email = mail.read_list(rows)
+    assert [(x["email"], x["title"], x["price"], x["row"], x["platform"]) for x in people] == [
+        ("grip@x.com", "그립맘", "30만원", 2, "그립"), ("tt@x.com", "틱톡언니", "50만원", 3, "틱톡"),
+        ("nobody@y.co.kr", "nobody", None, 6, "")] and no_email == ["번호만"]
+    assert [x["email"] for x in mail.read_list(mail.read_rows("a.txt", b"a@x.com\tA\nb@x.com\n"))[0]] == ["a@x.com", "b@x.com"]
+    # 크리에이터 리스트업 형식(와이낫리테일): 채널 이름에 링크, 이메일·인스타 한 칸, 진행 상태·우선순위, 표 아래 메모, 둘째 시트
+    from openpyxl import Workbook, load_workbook
+    import io, youtube as Y
+    wb = Workbook(); sh = wb.active
+    sh.append(["카테고리", "플랫폼", "채널·계정 (링크)", "우선순위", "기타 메모", "이메일·인스타", "진행 상태"])
+    sh.append(["먹방", "유튜브", "대평이", "A", "메모 x@memo.com", "charm@gmail.com / @charm_cr", "후보"])
+    sh["C2"].hyperlink = "https://www.youtube.com/@%EB%8C%80%ED%8F%89%EC%9D%B4"
+    sh.append(["먹방", "인스타그램", "바니", "B", "", "@bunny_eating_", "후보"])
+    sh["C3"].hyperlink = "https://www.instagram.com/bunny_eating_"
+    sh.append(["먹방", "유튜브", "홍시", "B", "", "@hhhongsiii (인스타 DM)", "후보"])
+    sh["C4"].hyperlink = "https://www.youtube.com/channel/UC" + "a" * 22
+    sh.append(["먹방", "틱톡", "공삼", "C", "", "gongsam@gmail.com", "제외"])
+    sh.append([]); sh.append(["플랫폼별 인원 메모 @memo"])
+    wb.create_sheet("기준·메모").append(["항목", "내용"])
+    buf = io.BytesIO(); wb.save(buf); data = buf.getvalue()
+    assert Y.refs_from_rows(mail.read_rows("l.xlsx", data, links=True)) == [("handle", "@대평이"), ("id", "UC" + "a" * 22)]
+    people, no_email = mail.read_list(mail.read_rows("l.xlsx", data, first_sheet=True))
+    assert [(x["email"], x["title"], x["priority"], x["status"], x["row"]) for x in people] == [
+        ("charm@gmail.com", "대평이", "A", "후보", 2), ("gongsam@gmail.com", "공삼", "C", "제외", 5)]
+    assert no_email == ["바니", "홍시"] and "제외" not in mail.OPEN_STATUSES
+    sh2 = load_workbook(io.BytesIO(mail.mark_sent(data, [2]))).active
+    assert sh2["G2"].value == mail.SENT_STATUS and sh2["G3"].value == "후보" and sh2["C2"].hyperlink is not None
     # 붙여넣은 앱 비밀번호: Gmail은 사이 공백 제거, 그 밖에는 앞뒤 공백만
     assert mail.clean_password(" abcd efgh ijkl mnop ", "smtp.gmail.com") == "abcdefghijklmnop"
     assert mail.clean_password(" a b ", "smtp.worksmobile.com") == "a b"

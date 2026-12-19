@@ -70,8 +70,9 @@ if src == FROM_WS:
 else:
     # 명단 파일: 줄마다 이메일 하나. 후보함에는 넣지 않고, 보낸 주소는 이번 세션 동안 다시 안 보낸다
     up = st.file_uploader("셀러 명단 (엑셀·CSV·텍스트)", type=["xlsx", "csv", "txt"],
-                          help="줄마다 이메일 하나. 열 이름에 '이름'(채널·셀러·닉네임)·'가격'(단가·금액)이 있으면 "
-                               "{채널명}·{가격}에 씁니다. 열 순서는 상관없습니다.")
+                          help="줄마다 이메일 하나(엑셀은 첫 시트). 열 이름에 '이름'(채널·셀러·닉네임)·'가격'(단가·금액)이 있으면 "
+                               "{채널명}·{가격}에 씁니다. '진행 상태' 열이 있으면 '후보'인 사람에게만, '우선순위'·'플랫폼' "
+                               "열이 있으면 골라서 보낼 수 있습니다. 열 순서는 상관없습니다.")
     sent_list = st.session_state.setdefault("list_sent", set())
     targets = {}
     if not up:
@@ -79,22 +80,37 @@ else:
                 "이름이 없으면 이메일 @ 앞부분을 씁니다.")
     else:
         try:
-            people, bad = mail.read_list(mail.read_rows(up.name, up.getvalue()))
+            people, no_email = mail.read_list(mail.read_rows(up.name, up.getvalue(), first_sheet=True))
         except ValueError as e:
             st.error(str(e))
-            people, bad = [], 0
-        done = [p for p in people if p["email"].lower() in sent_list]
-        targets = {p["email"].lower(): (p["title"], p["email"], {"채널명": p["title"], "가격": p["price"]})
-                   for p in people if p["email"].lower() not in sent_list}
-        st.markdown(f"**명단** — 이메일 {len(people)}명 중 보낼 {len(targets)}명"
-                    + (f" (이번에 이미 보낸 {len(done)}명 제외)" if done else ""))
-        if bad:
-            st.caption(f"이메일이 없거나 형식이 틀린 줄 {bad}개는 뺐습니다.")
-        if people and all(p["price"] is None for p in people) and "{가격}" in mail.template():
-            st.warning("명단에 가격 열이 없어 메일의 {가격} 자리가 [가격]으로 남습니다. 파일에 '가격' 열을 넣거나 틀을 고치세요.")
+            people, no_email = [], []
+        # 우선순위·플랫폼 열이 있으면 골라서 보낼 수 있게 (예: 1차 섭외 = 우선순위 A)
+        f1, f2 = st.columns(2)
+        for col, key, label in ((f1, "priority", "우선순위"), (f2, "platform", "플랫폼")):
+            if opts := sorted({x[key] for x in people} - {""}):
+                keep = col.multiselect(label, opts, default=opts, key=f"list_{key}")
+                people = [x for x in people if x[key] in keep or not x[key]]
+        done = [x for x in people if x["email"].lower() in sent_list]
+        closed = [x for x in people if x["status"] not in mail.OPEN_STATUSES and x not in done]
+        targets = {x["email"].lower(): (x["title"], x["email"], {"채널명": x["title"], "가격": x["price"]})
+                   for x in people if x not in done and x not in closed}
+        st.markdown(f"**명단** — 이메일 있는 {len(people)}명 중 보낼 {len(targets)}명"
+                    + (f" · 이번에 이미 보낸 {len(done)}명 제외" if done else "")
+                    + (f" · 진행 상태가 '후보'가 아닌 {len(closed)}명 제외" if closed else ""))
+        if no_email:
+            with st.expander(f"이메일이 없어 뺀 셀러 {len(no_email)}명 — 인스타 DM·쪽지 등으로 따로 연락"):
+                st.write(", ".join(no_email))
+        if people and all(x["price"] is None for x in people) and "{가격}" in mail.template():
+            st.warning("명단에 가격 열이 없어 메일의 {가격} 자리가 [가격]으로 남습니다. 파일에 '가격' 열을 넣거나 틀에서 {가격}을 지우세요.")
         with st.expander(f"명단 보기 ({len(people)}명)"):
-            st.dataframe([{"이름": p["title"], "이메일": p["email"], "가격": p["price"] or "",
-                           "상태": "보냄" if p in done else ""} for p in people], hide_index=True)
+            st.dataframe([{"이름": x["title"], "이메일": x["email"], "우선순위": x["priority"], "플랫폼": x["platform"],
+                           "가격": x["price"] or "", "진행 상태": "보냄" if x in done else x["status"]} for x in people],
+                         hide_index=True)
+        # 보낸 사람의 진행 상태를 바꾼 명단: 다음에 이 파일을 올리면 보낸 사람이 자동으로 빠진다
+        if done and up.name.lower().endswith(".xlsx") and (
+                new := mail.mark_sent(up.getvalue(), [x["row"] for x in done])):
+            st.download_button(f"보낸 {len(done)}명의 진행 상태를 '{mail.SENT_STATUS}'(으)로 바꾼 명단 받기", new,
+                               up.name, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 names = {k: f"{n} <{e}>" for k, (n, e, _) in targets.items()}
 # 받는 사람 목록이 바뀌면(다른 파일, 보낸 뒤) 고른 목록도 새로: 앞에서부터 50명

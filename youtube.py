@@ -300,6 +300,24 @@ def parse_channel_refs(cells):
     return list(dict.fromkeys(refs))
 
 
+def refs_from_rows(rows):
+    """파일의 줄들 → 채널 참조(parse_channel_refs와 같은 형식).
+
+    - '플랫폼' 열이 있으면 그 칸이 유튜브인 줄만 읽는다(인스타·틱톡 줄의 @계정을 유튜브 핸들로 잘못 찾지 않게).
+    - 줄에 유튜브 주소가 있으면 그 주소만 쓴다(같은 줄의 '@인스타계정' 칸은 무시). 없을 때만 @핸들 칸을 읽는다.
+    """
+    head = next((r for r in rows if any(r)), [])
+    pc = next((i for i, h in enumerate(head) if "플랫폼" in h or "platform" in h.lower()), None)
+    refs = []
+    for r in rows:
+        if pc is not None and r is not head and pc < len(r) and r[pc] and not (
+                "유튜브" in r[pc] or "youtube" in r[pc].lower()):
+            continue
+        urls = [c for c in r if "youtube.com" in c or "youtu.be" in c]
+        refs += parse_channel_refs(urls) or parse_channel_refs(r)
+    return list(dict.fromkeys(refs))
+
+
 def resolve_channels(key, refs):
     """@핸들·/user/ 이름 → 채널 ID (1 유닛씩). 반환: (채널 ID 목록, 못 찾은 것 목록)."""
     ids, missing = [], []

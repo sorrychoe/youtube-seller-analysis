@@ -48,11 +48,6 @@ with st.container(border=True):
     st.caption(f"채널당 API 약 3~6 유닛, 한 번에 최대 {Y.MAX_UPLOAD}개. 분석 결과를 본 뒤 `후보 담기`·`모두 후보함에 담기`로 넘깁니다.")
 
 
-def file_cells(f):
-    """올린 파일 → 칸 글자들. 엑셀은 모든 시트의 모든 칸, CSV·텍스트는 줄·쉼표·탭으로 나눈 칸."""
-    return [c for r in mail.read_rows(f.name, f.getvalue()) for c in r if c]
-
-
 # 총점 가중치: 진행 관리에서 입력한 캠페인 결과로 보정한 값 (기본값으로 되돌렸으면 기본값)
 W = S.DEFAULT_WEIGHTS if st.session_state.get("calib_off") else S.calibrate(ws.values())[0]
 
@@ -100,7 +95,7 @@ if go:
 if up and (sig := (up.file_id, up_fmt)) != st.session_state.get("up_sig"):
     st.session_state.up_sig = sig
     try:
-        refs = Y.parse_channel_refs(file_cells(up))
+        refs = Y.refs_from_rows(mail.read_rows(up.name, up.getvalue(), links=True))
     except ValueError as e:
         st.error(str(e))
         refs = []

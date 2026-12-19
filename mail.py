@@ -64,20 +64,32 @@ def render(values, tpl=None):
     return first.removeprefix("제목:").strip(), body.strip() + "\n"
 
 
-# 명단 파일(다른 플랫폼 셀러): 열 이름에 이 글자가 있으면 이름·가격 열로 본다
+# 명단 파일(다른 플랫폼 셀러): 열 이름에 이 글자가 있으면 그 열로 본다
 NAME_HEADS = ("채널", "이름", "셀러", "닉네임", "업체", "상호", "name")
 PRICE_HEADS = ("가격", "단가", "금액", "price")
+EMAIL_HEADS = ("이메일", "메일", "email", "연락처")      # 이메일은 이 열에서 먼저 찾고, 없으면 줄 전체에서
+STATUS_HEADS = ("상태", "status")
+PRIORITY_HEADS = ("우선순위",)
+PLATFORM_HEADS = ("플랫폼", "platform")
+OPEN_STATUSES = ("", "후보", "미연락")      # 진행 상태 열이 있으면 이 상태인 줄에만 보낸다(이미 연락·제외한 사람 빼기)
+SENT_STATUS = "메일·DM 발송"                # 보낸 뒤 명단 파일의 진행 상태에 적는 값
 
 
-def read_rows(name, data):
-    """엑셀·CSV·텍스트 파일 → 줄 목록(칸은 글자). 엑셀은 모든 시트, CSV는 쉼표(첫 줄에 탭이 있으면 탭)로 나눈다."""
+def read_rows(name, data, first_sheet=False, links=False):
+    """엑셀·CSV·텍스트 파일 → 줄 목록(칸은 글자). 빈 줄도 남겨 줄 번호 = 엑셀 행 번호 - 1.
+
+    엑셀은 모든 시트(first_sheet면 첫 시트만). links면 칸에 걸린 링크(하이퍼링크) 주소를 줄 끝 칸으로 덧붙인다
+    (채널 이름 칸에 유튜브 주소가 링크로만 걸린 파일). CSV는 쉼표(첫 줄에 탭이 있으면 탭)로 나눈다."""
     if name.lower().endswith(".xlsx"):
         try:
-            wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+            wb = load_workbook(io.BytesIO(data), data_only=True)
         except Exception:
             raise ValueError("엑셀 파일을 읽을 수 없습니다.") from None
-        rows = [["" if c is None else str(c).strip() for c in r] for sh in wb.worksheets for r in sh.iter_rows(values_only=True)]
-        wb.close()
+        rows = []
+        for sh in wb.worksheets[:1] if first_sheet else wb.worksheets:
+            for r in sh.iter_rows(min_row=1):
+                rows.append(["" if c.value is None else str(c.value).strip() for c in r]
+                            + ([c.hyperlink.target for c in r if c.hyperlink and c.hyperlink.target] if links else []))
         return rows
     for enc in ("utf-8-sig", "cp949"):   # 한글 엑셀에서 저장한 CSV는 cp949인 경우가 많다
         try:
@@ -91,34 +103,59 @@ def read_rows(name, data):
     return [[c.strip() for c in r] for r in csv.reader(io.StringIO(text), delimiter=sep)]
 
 
+def _head_col(head, keys):
+    return next((i for i, h in enumerate(head) if any(k in h.lower() for k in keys)), None)
+
+
 def read_list(rows):
-    """명단 줄 목록 → ([{"email", "title", "price"}], 이메일 없는 줄 수).
+    """명단 줄 목록 → (보낼 사람 [{"email", "title", "price", "row", "status", "priority", "platform"}], 이메일 없는 사람 이름들).
 
-    줄마다 처음 나오는 이메일을 받는 주소로 쓴다(같은 주소는 한 번만). 첫 줄에 이메일이 없으면 열 이름 줄로 보고,
-    열 이름에 '이름·채널·셀러…'가 있는 열을 {채널명}, '가격·단가·금액'이 있는 열을 {가격}으로 쓴다.
-    이름이 없으면 이메일 @ 앞부분, 가격이 없으면 비워 둔다(메일에 [가격]으로 남음). 가격이 숫자면 '30만원'처럼 바꾼다.
+    첫 줄에 이메일이 없으면 열 이름 줄로 보고 열 이름으로 이름({채널명})·가격({가격})·이메일·진행 상태·우선순위·플랫폼 열을 찾는다.
+    이메일은 이메일 열에서 먼저, 없으면 줄 전체에서 처음 나오는 것('a@x.com / @인스타' → a@x.com). 같은 주소는 첫 줄만.
+    이메일이 없는 줄(인스타 DM·쪽지 등)은 이름만 따로 돌려준다. 이름이 없으면 이메일 @ 앞부분, 가격이 숫자면 '30만원'처럼.
+    row = 엑셀 행 번호(보낸 뒤 진행 상태를 적을 때 씀).
     """
-    rows = [r for r in rows if any(r)]
-    head = rows[0] if rows and not any(detect.EMAIL_RE.search(c) for c in rows[0]) else []
-
-    def col(keys):
-        return next((i for i, h in enumerate(head) if any(k in h.lower() for k in keys)), None)
-    ni, pi = col(NAME_HEADS), col(PRICE_HEADS)
-    out, seen, bad = [], set(), 0
-    for r in rows[1:] if head else rows:
-        m = next((m for c in r if (m := detect.EMAIL_RE.search(c))), None)
-        if not m or not valid(m[0].rstrip(".")):
-            bad += 1
+    first = next((n for n, r in enumerate(rows) if any(r)), None)
+    if first is None:
+        return [], []
+    head = rows[first] if not any(detect.EMAIL_RE.search(c) for c in rows[first]) else []
+    ni, pi, ei, si, ri, fi = (_head_col(head, k) for k in
+                              (NAME_HEADS, PRICE_HEADS, EMAIL_HEADS, STATUS_HEADS, PRIORITY_HEADS, PLATFORM_HEADS))
+    out, seen, no_email = [], set(), []
+    for n, r in enumerate(rows[first + 1 if head else first:], first + 2 if head else first + 1):
+        if not any(r):
             continue
-        email = m[0].rstrip(".")
+        cell = lambda i: r[i] if i is not None and i < len(r) else ""
+        m = detect.EMAIL_RE.search(cell(ei)) or next((m for c in r if (m := detect.EMAIL_RE.search(c))), None)
+        email = m[0].rstrip(".") if m else ""
+        if not valid(email):
+            if ni is None or cell(ni):   # 이름 열이 비어 있는 줄(표 아래 메모 등)은 셀러가 아니다
+                no_email.append(cell(ni) or next(c for c in r if c))
+            continue
         if email.lower() in seen:
             continue
         seen.add(email.lower())
-        cell = lambda i: r[i] if i is not None and i < len(r) else ""
         price = cell(pi).replace(",", "")
         price = won(float(price)) if re.fullmatch(r"\d+(\.\d+)?", price) else cell(pi)
-        out.append({"email": email, "title": cell(ni) or email.partition("@")[0], "price": price or None})
-    return out, bad
+        out.append({"email": email, "title": cell(ni) or email.partition("@")[0], "price": price or None, "row": n,
+                    "status": cell(si), "priority": cell(ri), "platform": cell(fi)})
+    return out, no_email
+
+
+def mark_sent(data, rows, status=SENT_STATUS):
+    """명단 엑셀의 첫 시트에서 그 행들의 진행 상태 칸을 status로 바꾼 파일(bytes). 진행 상태 열이 없으면 None.
+
+    서식·드롭다운·링크는 그대로 두고 그 칸만 바꾼다."""
+    wb = load_workbook(io.BytesIO(data))
+    sh = wb.worksheets[0]
+    col = _head_col([str(c.value or "") for c in sh[1]], STATUS_HEADS)
+    if col is None:
+        return None
+    for n in rows:
+        sh.cell(n, col + 1).value = status
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
 
 
 def attachment(name, data, role="사진"):
