@@ -131,20 +131,23 @@ def read_list(rows):
         if not any(r):
             continue
         cell = lambda i: r[i] if i is not None and i < len(r) else ""
-        m = detect.EMAIL_RE.search(cell(ei)) or next((m for c in r if (m := detect.EMAIL_RE.search(c))), None)
-        email = m[0].rstrip(".") if m else ""
-        if not valid(email):
+        # 한 칸에 주소가 여럿('a@x.com / b@y.net')이면 모두에게 보낸다(받는 사람 칸에 함께, 메일은 한 통)
+        found = detect.EMAIL_RE.findall(cell(ei)) or next((f for c in r if (f := detect.EMAIL_RE.findall(c))), [])
+        addrs = list(dict.fromkeys(a for m in found if valid(a := m.rstrip("."))))
+        if not addrs:
             if ni is None or cell(ni):   # 이름 열이 비어 있는 줄(표 아래 메모 등)은 셀러가 아니다
                 no_email.append(cell(ni) or next(c for c in r if c))
             continue
-        if email.lower() in seen:   # 같은 사람의 다른 플랫폼 줄: 메일은 한 번, 결과 칸·필터는 그 줄도 본다
-            seen[email.lower()]["same_rows"].append({"row": n, "title": cell(ni), "priority": cell(ri), "platform": cell(fi)})
+        email = ", ".join(addrs)
+        if same := next((seen[a.lower()] for a in addrs if a.lower() in seen), None):
+            # 같은 사람의 다른 플랫폼 줄: 메일은 한 번, 결과 칸·필터는 그 줄도 본다
+            same["same_rows"].append({"row": n, "title": cell(ni), "priority": cell(ri), "platform": cell(fi)})
             continue
         price = cell(pi).replace(",", "")
         price = won(float(price)) if re.fullmatch(r"\d+(\.\d+)?", price) else cell(pi)
         out.append({"email": email, "title": cell(ni) or email.partition("@")[0], "price": price or None, "row": n,
                     "status": cell(si), "priority": cell(ri), "platform": cell(fi), "bulk": cell(bi), "same_rows": []})
-        seen[email.lower()] = out[-1]
+        seen.update({a.lower(): out[-1] for a in addrs})
     return out, no_email
 
 
