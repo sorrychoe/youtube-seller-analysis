@@ -306,13 +306,18 @@ def test_mail():
             parts = {p.get_filename(): p for p in m.walk() if p.get_filename()}
             assert parts["사진.jpg"]["Content-ID"][1:-1] in page and parts["사진.jpg"].get_content_disposition() == "inline"
             assert parts["명함.pdf"].get_content_disposition() == "attachment"
+            # 파일 첨부(PDF·PPT, '파일'로 올린 이미지): 명함과 따로, 본문에 안 넣고 첨부 파일로
+            for f in ("제안서.pptx", "소개서.pdf", "상품.png"):
+                assert parts[f].get_content_disposition() == "attachment" and parts[f].get_filename() not in page
+            assert parts["제안서.pptx"].get_content_type().endswith("presentationml.presentation")
             assert m.get_body(("plain",)).get_content() == "b\n"
 
     real, mail.smtplib.SMTP_SSL, mail.SEND_GAP_SEC = mail.smtplib.SMTP_SSL, FakeSMTP, 0
     try:
         errs = mail.send_all([("a@x.com", "s1", "b"), ("bad@x.com", "s2", "b"), ("c@x.com", "s3", "b")],
                              "me@works.co.kr", "pw", *mail.PROVIDERS["네이버 웍스"][:2],
-                             attachments=[mail.attachment("사진.jpg", b"JPG"), mail.attachment("명함.pdf", b"PDF", "명함")])
+                             attachments=[mail.attachment("사진.jpg", b"JPG"), mail.attachment("명함.pdf", b"PDF", "명함"),
+                                          *(mail.attachment(f, b"F", "파일") for f in ("제안서.pptx", "소개서.pdf", "상품.png"))])
         assert sent == [("a@x.com", "s1"), ("c@x.com", "s3")] and errs[0] is None and errs[1] and errs[2] is None
         # 로그인 거부(Gmail의 연결 끊기, 한글 비밀번호)는 LoginError — 아무것도 안 보냄
         for pw in ("gmail-reject", "비밀번호"):

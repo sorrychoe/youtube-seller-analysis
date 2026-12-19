@@ -128,17 +128,22 @@ picked = [] if not targets else st.multiselect(
 if len(targets) > mail.MAX_PER_SEND:
     st.caption(f"한 번에 {mail.MAX_PER_SEND}명까지 보냅니다. 보낸 사람은 목록에서 빠지니, 발송 후 다시 눌러 다음 {mail.MAX_PER_SEND}명을 보내세요.")
 
-# 사진·명함: 틀의 {사진}·{사진N}·{명함} 자리에 보이게 넣는다(자리 없으면 맨 아래, PDF 명함은 첨부 파일). 이번 화면에서만 쓰고 저장하지 않는다(앱을 다시 열면 다시 올림)
-a1, a2 = st.columns(2)
+# 사진·명함: 틀의 {사진}·{사진N}·{명함} 자리에 보이게 넣는다(자리 없으면 맨 아래, PDF 명함은 첨부 파일).
+# 파일(PDF·PPT 등 제안서): 본문에 넣지 않고 첨부 파일로. 이번 화면에서만 쓰고 저장하지 않는다(앱을 다시 열면 다시 올림)
+a1, a2, a3 = st.columns(3)
 photos = a1.file_uploader("사진 첨부 (여러 장)", type=["jpg", "jpeg", "png", "gif", "webp"], accept_multiple_files=True,
                           help="올린 순서대로 {사진1}, {사진2} … 입니다. 틀의 {사진} 자리에 들어갑니다.")
 card = a2.file_uploader("명함 첨부", type=["jpg", "jpeg", "png", "pdf"], help="틀의 {명함} 자리에 들어갑니다. PDF는 첨부 파일로 갑니다.")
-files = [mail.attachment(f.name, f.getvalue()) for f in photos] + ([mail.attachment(card.name, card.getvalue(), "명함")] if card else [])
+docs = a3.file_uploader("파일 첨부 (PDF·PPT 등, 여러 개)", type=mail.DOC_TYPES, accept_multiple_files=True,
+                        help="제안서·소개서 등. 본문에 넣지 않고 첨부 파일로 보냅니다(모든 메일에 똑같이).")
+files = ([mail.attachment(f.name, f.getvalue()) for f in photos]
+         + ([mail.attachment(card.name, card.getvalue(), "명함")] if card else [])
+         + [mail.attachment(f.name, f.getvalue(), "파일") for f in docs])
 if photos:
     a1.caption(" · ".join(f"{{사진{n}}} {f.name}" for n, f in enumerate(photos, 1)))
 too_big = sum(len(a[1]) for a in files) > mail.MAX_ATTACH_MB * 1024 * 1024
 if too_big:
-    st.error(f"첨부 파일 합계가 {mail.MAX_ATTACH_MB}MB를 넘습니다. 사진을 줄이거나 크기를 낮춰 주세요.")
+    st.error(f"첨부 파일 합계가 {mail.MAX_ATTACH_MB}MB를 넘습니다. 사진·파일을 줄이거나 크기를 낮춰 주세요(PPT는 PDF로 바꾸면 작아집니다).")
 
 # 미리보기 = 셀러별 초안. 여기서 고친 내용이 그대로 나간다(틀을 바꾸면 다시 채워짐)
 msgs = []
@@ -161,8 +166,8 @@ for i in picked:
                         st.image(x[1], caption=x[0], width=300)
                     except OSError:   # 깨진 이미지: 미리보기만 못 하고 메일에는 그대로 넣는다
                         st.caption(f"🖼 {x[0]} (미리보기를 할 수 없는 이미지)")
-            for n, _, mime, _ in files:
-                if not mime.startswith("image/"):
+            for n, _, mime, role in files:
+                if role == "파일" or not mime.startswith("image/"):
                     st.caption(f"📎 첨부 파일: {n}")
     msgs.append((to, subject, body))
 

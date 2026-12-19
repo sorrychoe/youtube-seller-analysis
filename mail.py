@@ -183,8 +183,11 @@ def with_bulk_column(name, data, results):
     return buf.getvalue().encode("utf-8-sig")
 
 
+DOC_TYPES = ["pdf", "ppt", "pptx", "doc", "docx", "xls", "xlsx", "hwp", "hwpx", "txt", "zip", "jpg", "jpeg", "png"]   # '파일 첨부'
+
+
 def attachment(name, data, role="사진"):
-    """업로드 파일 → (파일 이름, 내용, MIME 형식, 역할 '사진'·'명함')."""
+    """업로드 파일 → (파일 이름, 내용, MIME 형식, 역할 '사진'·'명함'·'파일'). '파일'은 본문에 넣지 않고 첨부 파일로만 간다."""
     return name, data, mimetypes.guess_type(name)[0] or "application/octet-stream", role
 
 
@@ -236,8 +239,8 @@ def message(user, from_name, to, subject, body, attachments=()):
         page = m.get_payload()[1]
         for a in images:
             page.add_related(a[1], *a[2].split("/", 1), cid=cid[id(a)], filename=a[0], disposition="inline")
-    for name, data, mime, _ in attachments:
-        if not mime.startswith("image/"):
+    for name, data, mime, role in attachments:
+        if role == "파일" or not mime.startswith("image/"):   # 문서(PDF·PPT 등)와 '파일'로 올린 이미지는 첨부 파일로
             m.add_attachment(data, *mime.split("/", 1), filename=name)
     return m
 
