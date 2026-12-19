@@ -40,12 +40,12 @@ def eligible(videos, now):
     return [v for v in videos if datetime.fromisoformat(v["published"]) <= cutoff]
 
 
-def metrics(seller, now):
-    """셀러 하나 → 지표. 지표를 낼 영상이 없으면 None."""
+def metrics(seller, now, keep_empty=False):
+    """셀러 하나 → 지표. 지표를 낼 영상이 없으면 None(keep_empty면 0으로 채워 남긴다 → 등급 C '데이터 부족')."""
     vs = eligible(seller["videos"], now)[:RECENT_N]
-    if not vs:
+    if not vs and not keep_empty:
         return None
-    views = [v["views"] for v in vs]
+    views = [v["views"] for v in vs] or [0]
     cm = [v for v in vs if v["comments"] is not None]
     lk = [v for v in vs if v["likes"] is not None]
     cv, lv = sum(v["views"] for v in cm), sum(v["views"] for v in lk)
@@ -56,7 +56,8 @@ def metrics(seller, now):
     mix = seller.get("mix") or {}           # 예전 검색 결과에는 없음 → 판단 안 함
     last = max([mix.get("last") or ""] + [v["published"][:10] for v in seller["videos"]])
 
-    base = statistics.median(v["views"] for v in eligible(seller["videos"], now) or vs)
+    pool = eligible(seller["videos"], now) or vs
+    base = statistics.median(v["views"] for v in pool) if pool else 0
     hits = seller["hits"]
     perf = statistics.median(v["views"] for v in hits) / base if hits and base else None
 
@@ -154,8 +155,9 @@ def score(rows, weights=DEFAULT_WEIGHTS):
     return rows
 
 
-def rank(sellers, now, weights=DEFAULT_WEIGHTS):
-    rows = [m for s in sellers if (m := metrics(s, now))]
+def rank(sellers, now, weights=DEFAULT_WEIGHTS, keep_empty=False):
+    """keep_empty: 영상이 없는 셀러도 남긴다(올린 파일 = 유튜브 채널은 전부 보여 줌)."""
+    rows = [m for s in sellers if (m := metrics(s, now, keep_empty))]
     score(rows, weights)
     rows.sort(key=lambda r: (GRADE_ORDER[r["grade"]], -r["total"]))   # 등급 먼저, 같은 등급은 총점순
     for i, r in enumerate(rows, 1):

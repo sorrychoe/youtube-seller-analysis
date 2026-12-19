@@ -304,7 +304,6 @@ def find_sellers(key, keyword, fmt, period_days, min_subs, max_subs, now,
 
 
 # ── 올린 셀러 목록 ─────────────────────────────────────────
-MAX_UPLOAD = 100              # 한 번에 분석하는 최대 채널 수 (채널당 약 3 유닛 + 댓글)
 CHANNEL_ID_RE = re.compile(r"UC[\w-]{22}")
 HANDLE_URL_RE = re.compile(r"youtube\.com/(@[^/?#\s]+)")
 USER_URL_RE = re.compile(r"youtube\.com/user/([^/?#\s]+)")

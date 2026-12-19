@@ -45,7 +45,7 @@ with st.container(border=True):
                           help="예: https://www.youtube.com/@handle, @handle, UC로 시작하는 채널 ID. 이 앱에서 받은 랭킹·작업 파일도 "
                                "됩니다. 구독자 범위·언론사·라이브커머스 필터는 적용하지 않습니다.")
     up_fmt = u2.selectbox("콘텐츠 형식", Y.FORMATS, key="up_fmt", help="점수 계산에 쓸 영상 종류. 바꾸면 다시 분석합니다.")
-    st.caption(f"채널당 API 약 3~6 유닛, 한 번에 최대 {Y.MAX_UPLOAD}개. 분석 결과를 본 뒤 `후보 담기`·`모두 후보함에 담기`로 넘깁니다.")
+    st.caption(f"파일의 유튜브 채널을 전부 분석합니다(개수 제한 없음, 채널당 API 약 5~8 유닛). 분석 결과를 본 뒤 `후보 담기`·`모두 후보함에 담기`로 넘깁니다.")
 
 
 # 총점 가중치: 진행 관리에서 입력한 캠페인 결과로 보정한 값 (기본값으로 되돌렸으면 기본값)
@@ -53,7 +53,7 @@ W = S.DEFAULT_WEIGHTS if st.session_state.get("calib_off") else S.calibrate(ws.v
 
 
 def rerank(res):
-    res["rows"] = S.rank(res["sellers"], res["now"], W)
+    res["rows"] = S.rank(res["sellers"], res["now"], W, keep_empty=bool(res.get("uploaded")))
 
 
 def run(collect, kw, fmt, budget, uploaded):
@@ -77,8 +77,8 @@ def run(collect, kw, fmt, budget, uploaded):
     res = st.session_state.result = {"sellers": sellers, "now": now, "keyword": kw, "fmt": fmt, "budget": budget,
                                      "notes": notes, "uploaded": uploaded}
     rerank(res)
-    if uploaded and (dropped := len(sellers) - len(res["rows"])):
-        notes.append(f"최근 {fmt} 영상이 없어 점수를 못 낸 채널 {dropped}개 (콘텐츠 형식을 '전체'로 바꿔 보세요)")
+    if uploaded and (empty := sum(r["n"] == 0 for r in res["rows"])):
+        notes.append(f"최근 {fmt} 영상이 없는 채널 {empty}개는 C(데이터 부족)로 넣었습니다 (콘텐츠 형식을 '전체'로 바꿔 보세요)")
 
 
 if go:
@@ -103,12 +103,8 @@ if up and (sig := (up.file_id, up_fmt)) != st.session_state.get("up_sig"):
         st.warning("파일에서 채널 주소·@핸들·채널 ID를 찾지 못했습니다.")
     else:
         def collect(key, now, log, prog):
-            rs = refs
-            if len(rs) > Y.MAX_UPLOAD:
-                log(f"파일의 채널 {len(rs)}개 중 앞의 {Y.MAX_UPLOAD}개만 분석했습니다.")
-                rs = rs[:Y.MAX_UPLOAD]
-            cids, missing = Y.resolve_channels(key, rs)
-            log(f"올린 파일 '{up.name}'에서 채널 {len(rs)}개를 읽었습니다."
+            cids, missing = Y.resolve_channels(key, refs)   # 개수 제한 없음: 파일의 유튜브 채널 전부 (2026-12-19)
+            log(f"올린 파일 '{up.name}'에서 유튜브 채널 {len(refs)}개를 읽었습니다."
                 + (f" 못 찾은 것 {len(missing)}개: {', '.join(missing[:10])}" if missing else ""))
             # 키워드 없이 분석: 관련 영상·적합도는 비어 있고, 반응·구매신호로 순위를 매긴다
             return Y.upload_sellers(key, cids, "", up_fmt, 365, now, log=log, progress=prog)
@@ -263,7 +259,7 @@ if r:
         head[0].image(sl["thumb"], width=72)
     head[1].subheader(f"{sl['title']}  ·  {GRADE_LABEL[r['grade']]}  ·  총점 {r['total']:.0f}")
     head[1].caption("등급 이유: " + " · ".join(r["why"]))
-    head[1].caption(f"구독자 {sl['subs']:,}명 · 평균 조회수 {r['median_views']:,.0f}회 · "
+    head[1].caption(f"구독자 {'숨김' if sl['subs'] is None else f"{sl['subs']:,}명"} · 평균 조회수 {r['median_views']:,.0f}회 · "
                     f"예상 단가 {won(r['price'][0])} ~ {won(r['price'][1])} (추정)")
 
     c1, c2 = st.columns(2)

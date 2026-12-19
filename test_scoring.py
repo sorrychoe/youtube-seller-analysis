@@ -125,6 +125,12 @@ def test_score_and_grade():
     assert g(business="smartstore.naver.com")[0] == "X"
     assert g(hits=0)[0] == "B" and S.grade_of({**base, "hits": 0}, keyword_used=False)[0] == "A"   # 올린 파일은 상품 연결 판단 안 함
     assert g(long_share=None)[0] == "A"                       # 정보 없음(예전 결과)은 약점으로 안 봄
+    # 올린 파일: 영상이 없는 채널도 빼지 않고 C(데이터 부족)로 남긴다. 검색은 지금처럼 뺀다
+    empty = seller("empty", [])
+    assert [r["seller"]["id"] for r in S.rank([empty, big], NOW)] == ["big"]
+    kept = S.rank([empty, big], NOW, keep_empty=True)
+    assert [r["seller"]["id"] for r in kept] == ["big", "empty"] and kept[1]["grade"] == "C"
+    assert "데이터 부족(영상 0개)" in kept[1]["why"] and kept[1]["price"] == (0, 0)
     assert detect.own_business({"description": "주문은 스마트스토어에서 smartstore.naver.com/abc"})
     assert not detect.own_business({"description": "쿠팡 파트너스 활동 link.coupang.com/a/x 수산시장 먹방"})
 
