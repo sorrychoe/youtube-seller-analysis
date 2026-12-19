@@ -259,7 +259,8 @@ def test_mail():
         ("charm@gmail.com", "대평이", "A", "후보", 2), ("gongsam@gmail.com", "공삼", "C", "제외", 5)]
     assert no_email == ["바니", "홍시"] and "제외" not in mail.OPEN_STATUSES
     dup, _ = mail.read_list([["이름", "이메일"], ["가", "a@x.com"], ["가 인스타", "A@x.com"], ["나", "b@x.com"]])
-    assert [(x["email"], x["row"], x["same_rows"]) for x in dup] == [("a@x.com", 2, [3]), ("b@x.com", 4, [])]
+    assert [(x["email"], x["row"], [o["row"] for o in x["same_rows"]]) for x in dup] == [("a@x.com", 2, [3]), ("b@x.com", 4, [])]
+    assert dup[0]["same_rows"][0]["title"] == "가 인스타"
     # 결과물: 같은 파일 + '대량 메일 발송' 열만 (진행 상태·링크·다른 시트 그대로)
     out = mail.with_bulk_column("l.xlsx", data, {2: "발송 (2026-12-19)", 3: mail.NOT_SENT})
     wb2 = load_workbook(io.BytesIO(out))

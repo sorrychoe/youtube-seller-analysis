@@ -111,6 +111,7 @@ def _head_col(head, keys):
 def read_list(rows):
     """명단 줄 목록 → (보낼 사람 [{"email", "title", "price", "row", "status", "priority", "platform", "bulk"}],
     이메일 없는 사람 이름들). bulk = 이전에 받은 결과 파일의 '대량 메일 발송' 칸.
+    same_rows = 같은 주소의 다른 줄들 [{"row", "title", "priority", "platform"}] (같은 사람의 다른 플랫폼 계정).
 
     첫 줄에 이메일이 없으면 열 이름 줄로 보고 열 이름으로 이름({채널명})·가격({가격})·이메일·진행 상태·우선순위·플랫폼 열을 찾는다.
     이메일은 이메일 열에서 먼저, 없으면 줄 전체에서 처음 나오는 것('a@x.com / @인스타' → a@x.com). 같은 주소는 첫 줄만.
@@ -136,8 +137,8 @@ def read_list(rows):
             if ni is None or cell(ni):   # 이름 열이 비어 있는 줄(표 아래 메모 등)은 셀러가 아니다
                 no_email.append(cell(ni) or next(c for c in r if c))
             continue
-        if email.lower() in seen:   # 같은 사람의 다른 플랫폼 줄: 메일은 한 번, 결과 칸은 그 줄에도 적는다
-            seen[email.lower()]["same_rows"].append(n)
+        if email.lower() in seen:   # 같은 사람의 다른 플랫폼 줄: 메일은 한 번, 결과 칸·필터는 그 줄도 본다
+            seen[email.lower()]["same_rows"].append({"row": n, "title": cell(ni), "priority": cell(ri), "platform": cell(fi)})
             continue
         price = cell(pi).replace(",", "")
         price = won(float(price)) if re.fullmatch(r"\d+(\.\d+)?", price) else cell(pi)

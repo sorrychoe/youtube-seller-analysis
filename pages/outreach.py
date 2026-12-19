@@ -87,18 +87,24 @@ else:
             people, no_email = [], []
         # 발송 여부: 이번 세션 결과 → 예전 결과 파일의 칸 → 미발송. '발송'으로 시작하면 보낸 사람(다시 안 보냄)
         result = {n: sent_list.get(x["email"].lower()) or x["bulk"] or mail.NOT_SENT
-                  for x in people for n in [x["row"], *x["same_rows"]]}   # 거르기 전 전원 + 같은 주소의 다른 줄(결과 파일용)
+                  for x in people for n in [x["row"], *(o["row"] for o in x["same_rows"])]}   # 거르기 전 전원 + 같은 주소의 다른 줄(결과 파일용)
         # 우선순위·플랫폼 열이 있으면 골라서 보낼 수 있게 (예: 1차 섭외 = 우선순위 A)
         f1, f2 = st.columns(2)
         for col, key, label in ((f1, "priority", "우선순위"), (f2, "platform", "플랫폼")):
             if opts := sorted({x[key] for x in people} - {""}):
                 keep = col.multiselect(label, opts, default=opts, key=f"list_{key}")
-                people = [x for x in people if x[key] in keep or not x[key]]
+                # 같은 사람의 줄 중 하나라도 맞으면 남긴다(첫 줄이 틱톡이어도 유튜브 줄이 있으면 '유튜브'에 잡힘)
+                people = [x for x in people if any(v in keep or not v for v in [x[key], *(o[key] for o in x["same_rows"])])]
         done = [x for x in people if result[x["row"]].startswith("발송")]
         closed = [x for x in people if x["status"] not in mail.OPEN_STATUSES and x not in done]
         targets = {x["email"].lower(): (x["title"], x["email"], {"채널명": x["title"], "가격": x["price"]})
                    for x in people if x not in done and x not in closed}
-        st.markdown(f"**명단** — 이메일 있는 {len(people)}명 중 보낼 {len(targets)}명"
+        n_rows = sum(1 + len(x["same_rows"]) for x in people)
+        merged = n_rows - len(people)
+        st.markdown(f"**명단** — 이메일 있는 줄 {n_rows}개"
+                    + (f" = {len(people)}명 (같은 이메일 {merged}줄은 같은 사람의 다른 플랫폼 계정이라 메일 한 통으로 묶음)"
+                       if merged else "")
+                    + f" · 보낼 {len(targets)}명"
                     + (f" · 이미 보낸 {len(done)}명 제외" if done else "")
                     + (f" · 진행 상태가 '후보'가 아닌 {len(closed)}명 제외" if closed else ""))
         if no_email:
@@ -106,11 +112,11 @@ else:
                 st.write(", ".join(no_email))
         if people and all(x["price"] is None for x in people) and "{가격}" in mail.template():
             st.warning("명단에 가격 열이 없어 메일의 {가격} 자리가 [가격]으로 남습니다. 파일에 '가격' 열을 넣거나 틀에서 {가격}을 지우세요.")
-        with st.expander(f"명단 보기 ({len(people)}명)"):
-            st.dataframe([{"이름": x["title"], "이메일": x["email"], "우선순위": x["priority"], "플랫폼": x["platform"],
-                           "가격": x["price"] or "", "진행 상태": x["status"], mail.BULK_HEAD: result[x["row"]]}
-                          for x in people],
-                         hide_index=True)
+        with st.expander(f"명단 보기 (이메일 있는 줄 {n_rows}개, 받는 사람 {len(people)}명)"):
+            st.dataframe([{"행": o["row"], "이름": o["title"] or x["title"], "플랫폼": o["platform"], "우선순위": o["priority"],
+                           "이메일": x["email"], "묶음": "" if o is x else f"{x['row']}행과 같은 메일 (한 통)",
+                           "가격": x["price"] or "", "진행 상태": x["status"], mail.BULK_HEAD: result[o["row"]]}
+                          for x in people for o in [x, *x["same_rows"]]], hide_index=True)
         # 결과물 = 올린 파일 그대로 + '대량 메일 발송' 열 (우선순위·플랫폼으로 거른 사람만 적는다)
         if people:
             xlsx = up.name.lower().endswith(".xlsx")
